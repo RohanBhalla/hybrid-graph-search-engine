@@ -63,7 +63,6 @@ Hybrid knobs: `t` = seed words (1–10), `s` = seeds (10–1000), `ef` = graph c
 | T5 | Sparse graph cost study | dense query array, doc pruning, 8-bit weights, reordering | RQ3 |
 | T6 | Seeding ablation | random vs top-word seeds vs entry point | Is seeding the reason? |
 | T7 | BEIR repeat | best settings | RQ4 |
-| T8 | Scale check (optional) | 1M → 8.8M | Do gaps grow? |
 
 ## Evaluation
 **Accuracy**
@@ -171,7 +170,7 @@ configs/   sweep settings     data/  runs/  results/
 | D1 | Language | Rust engine + Python for data, eval, plots |
 | D2 | HNSW | hnsw_rs + custom sparse distance; local copy for seeded search |
 | D3 | Vectors | Big-ANN 2023 cut to 1M; encode only queries |
-| D4 | Corpus size | 1M for all tests; 8.8M at the end if time allows |
+| D4 | Corpus size | 1M only. No 8.8M run (not needed for any RQ). Report notes the subset is built around judged passages, so scores run higher than on the full collection |
 | D5 | Hybrid design | HNSW walk from seeds + LADR-style variant |
 | D6 | Baselines | Own MaxScore/BMW + Seismic |
 | D7 | "Same accuracy" | Recall@10 vs exact at 90% + 95%, plus nDCG@10 |
