@@ -1,0 +1,180 @@
+
+# Hybrid Inverted Index + Graph Search for SPLADE
+
+## The idea
+- SPLADE beats BM25 on quality but is slow: queries have many words, so inverted-index speed tricks work poorly
+- HNSW is fast for dense vectors, but each step costs more on sparse vectors
+- **Plan:** inverted index with only the query's strongest words → good starting points → HNSW finishes the search
+
+> [!quote] Professor feedback
+> "An interesting project. For related work, please look at https://arxiv.org/pdf/2307.16779 and https://smac.pub/ecir2024-reverted and related papers."
+> → LADR is the closest prior idea, so the plan adds a **LADR-style variant** as a direct comparison.
+
+## Research questions + hypotheses
+**Main question:** can a cheap inverted-index lookup give HNSW better starting points, so the graph reaches the same accuracy with less work than either method alone?
+
+| RQ | Question | Hypothesis |
+|---|---|---|
+| RQ1 | Is graph search faster than the inverted index at the same accuracy? | Yes at high recall. HNSW visits a few thousand docs; MaxScore/BMW still walk long lists for 30–100 query words |
+| RQ2 | Is the hybrid faster than both? | Yes. Seeds from the top 3–5 words sit near the answer → fewer hops and score computations |
+| RQ3 | Why is graph search harder on sparse vectors? Do simple fixes help? | Each sparse dot product is a slow list merge. Dense query array, doc pruning, 8-bit weights cut cost a lot |
+| RQ4 | Do results hold beyond MS MARCO? | Ranking of methods holds; hybrid gains less where top query words are weaker signals |
+
+## Datasets
+| Dataset | Size | Queries / labels | Role |
+|---|---|---|---|
+| MS MARCO passages | 1M of 8.8M | TREC DL 2019 (43), DL 2020 (54), graded 0–3; dev for extra | Main test |
+| Big-ANN 2023 sparse track | 8.8M vectors | Ready SPLADE vectors + exact answers for dev | Skip encoding |
+| BEIR TREC-COVID | 171K | 50 queries | Science |
+| BEIR FiQA | 57K | 648 queries | Finance |
+| BEIR NQ | 2.68M | 3,452 queries | Wikipedia, only if time allows |
+
+- 1M subset must contain every judged passage (same as pset3)
+- BEIR needs SPLADE encoding → GPU
+
+## Architecture + data flow
+```
+OFFLINE
+Passages → SPLADE encoder (or Big-ANN vectors) → doc vectors (~120 term,weight each)
+   ├─ Inverted index   (pset2 engine, int weights, blocks + max scores)
+   ├─ Forward index    (doc → vector, in RAM)
+   └─ HNSW graph       (edges by sparse dot product)
+
+QUERY TIME
+Query → SPLADE query (30–100 words)
+   A: inverted index, full query (MaxScore / BMW)
+   B: HNSW from fixed entry point (scores via forward index)
+   C: top-t words → inverted index → top-s seeds → HNSW bottom layer from seeds (full query scores)
+→ top-10 / top-100
+
+EVAL
+exact SPLADE top-k (brute force) + qrels → recall vs exact, nDCG, MRR, latency, memory → plots
+```
+Hybrid knobs: `t` = seed words (1–10), `s` = seeds (10–1000), `ef` = graph candidate list size
+
+## Tests to run
+| ID | Test | What varies | Answers |
+|---|---|---|---|
+| T0 | Exact SPLADE (brute force) | — | Ground truth + ceiling |
+| T1 | Inverted index sweep | exhaustive, MaxScore, BMW; query word pruning | RQ1 |
+| T2 | HNSW sweep | M, efConstruction, efSearch | RQ1 |
+| T3 | Hybrid sweep | t, s, ef | RQ2 |
+| T4 | LADR-style variant | same seeds, flat k-NN graph, expand neighbours | RQ2 vs prior work |
+| T5 | Sparse graph cost study | dense query array, doc pruning, 8-bit weights, reordering | RQ3 |
+| T6 | Seeding ablation | random vs top-word seeds vs entry point | Is seeding the reason? |
+| T7 | BEIR repeat | best settings | RQ4 |
+| T8 | Scale check (optional) | 1M → 8.8M | Do gaps grow? |
+
+## Evaluation
+**Accuracy**
+- **Recall@10 vs exact SPLADE** → main "same accuracy" measure
+- nDCG@10, MRR@10, Recall@1000 vs human labels (TREC DL: label ≥ 2 relevant for MRR/recall)
+
+**Cost**
+- Mean + p99 ms/query, single thread, same machine
+- Search memory, index size, build time
+- Machine-independent: docs scored, postings read, graph hops
+
+**Comparison**
+- Recall vs ms/query curve per method (up-left wins)
+- Speed at fixed recall targets (90%, 95% of exact top-10)
+- 5 timing runs, mean, warm cache
+- Paired t-test on nDCG@10
+
+## Build checklist
+**Phase 1: Data + vectors**
+- [ ] Get SPLADE doc vectors (Big-ANN or own encoding)
+- [ ] Build 1M subset with all judged passages
+- [ ] Encode TREC DL 2019/2020 + dev queries
+- [ ] One binary vector format all tools read
+
+**Phase 2: Ground truth + inverted index**
+- [ ] Brute-force exact top-1000 for all queries
+- [ ] Integer SPLADE weights into pset2 inverted index
+- [ ] Per-block max scores; MaxScore + Block-Max WAND
+- [ ] Query word pruning
+
+**Phase 3: Graph search**
+- [ ] Forward index: doc ID → sparse vector
+- [ ] Sparse dot product (merge + dense-query-array versions)
+- [ ] hnsw_rs with custom sparse distance (`C − dot`)
+- [ ] Counters: score computations, hops
+- [ ] Run Seismic on the same 1M vectors
+
+**Phase 4: Hybrid**
+- [ ] Seed step: top-t words → inverted index → top-s docs
+- [ ] Local copy of hnsw_rs + `search_from_seeds` on bottom layer
+- [ ] LADR-style variant (flat k-NN graph + expansion)
+
+**Phase 5: Experiments + write-up**
+- [ ] Eval script: recall vs exact, nDCG, MRR, latency, memory
+- [ ] Run T0–T6 on MS MARCO 1M
+- [ ] Encode BEIR, run T7
+- [ ] Plots + tables
+- [ ] Report
+
+## Related work
+| Work | What it does | Same | Different |
+|---|---|---|---|
+| **LADR** (Kulkarni, MacAvaney et al., SIGIR 2023) — *feedback* | BM25 seeds → dense k-NN doc graph expansion; adaptive version repeats until top results stop changing | Lexical seeds + graph. Closest idea | Dense vectors + separate BM25; one-hop expansion. Ours: one SPLADE model, HNSW walk |
+| **Query-Document Graph** (Frayling, MacAvaney et al., ECIR 2024) — *feedback* | Graph with query + doc nodes; walk depends on the query, during re-ranking | Graph walk finds docs first stage missed | Quality goal (+5.8% nDCG@10 DL19), not speed; costly re-ranker |
+| **GAR** (MacAvaney et al., CIKM 2022) | Adaptive re-ranking over a corpus graph | Corpus graph seeded by first stage | Quality, not speed. Base of LADR + QDG |
+| **Seismic** (Bruch, Nardini, Rulli, Venturini, SIGIR 2024) | Fast approximate SPLADE: pruned, blocked inverted lists with summaries | Same problem + vectors | Inverted index only. Strongest baseline |
+| **Seismic + k-NN graph** (same authors, CIKM 2024) | Adds k-NN graph, scores neighbours of found docs | Very close: inverted index then graph, for SPLADE | One-hop expansion, not HNSW walk; no sparse-cost study |
+| **Big-ANN 2023 sparse track** (NeurIPS 2023) | Competition on SPLADE MS MARCO; graph methods did well | Graph on SPLADE | No inverted-index seeding |
+| **BMP** (Mallia et al., SIGIR 2024) | Block-max pruning for learned sparse | Speeds up SPLADE | Inverted index only |
+| **Bridging dense + sparse MIPS** (Bruch et al., TOIS 2024) | Sparse → dense sketches for dense ANN | ANN for sparse | Changes vectors; we keep exact scores |
+
+> [!tip] What is new here
+> - **One representation end to end**: seeds + graph both SPLADE (LADR needs BM25 + dense model)
+> - **Seeds feed an HNSW walk**, not a fixed one-hop expansion
+> - **Explains the sparse graph slowdown** (RQ3) with counters + simple fixes
+> - **Head-to-head on one engine + machine**: inverted index vs HNSW vs hybrid vs LADR-style, plus BEIR
+
+> [!warning] Verify
+> Seismic + k-NN graph, BMP and Bridging MIPS citations are from memory. Seismic + k-NN graph is the biggest novelty risk → read it first.
+
+## Rust + Python setup
+Rust does everything that gets timed. Python does everything around it. They only share files.
+
+| Rust (fast, timed) | Python (setup, analysis) |
+|---|---|
+| Read SPLADE vectors | Download Big-ANN vectors, BEIR data |
+| Build inverted index, forward index, HNSW (hnsw_rs) | Encode queries + BEIR passages |
+| Search: MaxScore/BMW, HNSW, hybrid, LADR-style | Build 1M subset with judged passages |
+| Exact brute-force top-k | Run sweeps by calling Rust programs; run Seismic |
+| Per-query time, docs scored, postings, hops, peak memory | Score runs (ir_measures), plots, tables |
+
+**Files between them**
+- Vectors: Big-ANN sparse format as is: header (rows, cols, nnz) → `indptr` i64, `indices` i32, `data` f32. In Python = `scipy.sparse.csr_matrix`
+- Results: TREC run file `qid Q0 docid rank score tag`
+- Stats: one JSON line per query (µs, docs scored, postings, hops)
+
+**Repo layout**
+```
+rust/      core/ (vectors, dot product)  invidx/ (MaxScore, BMW)
+           graph/ (hnsw_rs wrapper, seeded search, LADR-style)
+           vendor/hnsw_rs/  (local copy with search_from_seeds)
+           bins: exact, build_index, build_hnsw, search
+python/    prepare_data.py  encode.py  sweep.py  evaluate.py  plots.py
+configs/   sweep settings     data/  runs/  results/
+```
+
+> [!warning] hnsw_rs (v0.3.5): two changes needed (checked in the crate source)
+> - **Seeded search:** `search_layer` is private and starts from one entry point → keep a local copy of the crate, add `search_from_seeds(query, seeds, ef)`
+> - **No negative distances:** crate asserts `dist >= 0` → use `C − dot` with `C` above the largest possible score (rankings unchanged)
+> - Vectors = slices of `(term u32, weight f32)`; a counter inside the custom distance gives score computations
+
+## Decisions (2026-12-06)
+| # | Topic | Decision |
+|---|---|---|
+| D1 | Language | Rust engine + Python for data, eval, plots |
+| D2 | HNSW | hnsw_rs + custom sparse distance; local copy for seeded search |
+| D3 | Vectors | Big-ANN 2023 cut to 1M; encode only queries |
+| D4 | Corpus size | 1M for all tests; 8.8M at the end if time allows |
+| D5 | Hybrid design | HNSW walk from seeds + LADR-style variant |
+| D6 | Baselines | Own MaxScore/BMW + Seismic |
+| D7 | "Same accuracy" | Recall@10 vs exact at 90% + 95%, plus nDCG@10 |
+| D8 | Seed words | Highest SPLADE query weight |
+| D9 | BEIR | TREC-COVID + FiQA; NQ only if time allows |
+| D10 | Timing machine | Laptop, single thread (plugged in, apps closed; memory = peak RSS) |

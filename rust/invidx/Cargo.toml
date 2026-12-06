@@ -1,0 +1,7 @@
+[package]
+name = "hgs-invidx"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+hgs-core = { path = "../core" }

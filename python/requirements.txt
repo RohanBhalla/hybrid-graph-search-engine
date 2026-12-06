@@ -1,0 +1,10 @@
+numpy
+scipy
+ir_measures
+matplotlib
+pandas
+# encoding (queries, BEIR passages)
+torch
+transformers
+# baseline
+pyseismic-lsr

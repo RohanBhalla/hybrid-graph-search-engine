@@ -1,0 +1,9 @@
+[package]
+name = "hgs-graph"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+hgs-core = { path = "../core" }
+# TODO: switch to a local copy (rust/vendor/hnsw_rs) once search_from_seeds is added
+hnsw_rs = "0.3.5"

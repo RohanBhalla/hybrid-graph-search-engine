@@ -1,0 +1,6 @@
+[package]
+name = "hgs-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
