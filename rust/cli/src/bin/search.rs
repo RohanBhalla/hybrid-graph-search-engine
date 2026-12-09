@@ -1,10 +1,12 @@
 //! Run one search method over a query set. Writes a TREC run + one stats JSON line per query.
 //!
-//! search --method daat --index index/invidx.bin --queries data/queries_dl19.csr \
-//!        --query-ids data/qids_dl19.txt --doc-ids data/doc_ids_1m.txt --k 1000 \
-//!        --out runs/daat_dl19.trec --stats runs/daat_dl19.stats.jsonl
+//! Inverted index (--index index/invidx.bin):
+//!   search --method maxscore --index index/invidx.bin ...
+//! HNSW (--graph-dir index --graph hnsw_m16_efc100 --ef 64):
+//!   search --method hnsw --graph-dir index --graph hnsw_m16_efc100 --ef 64 ...
+//! Common: --queries q.csr --query-ids qids.txt --doc-ids doc_ids_1m.txt --k 10 --out run.trec --stats run.jsonl
 //!
-//! Methods so far: daat (exhaustive), maxscore, bmw. Coming: hnsw, hybrid, ladr.
+//! Methods: daat (exhaustive), maxscore, bmw, hnsw. Coming: hybrid, ladr.
 //! --query-terms N keeps only the N highest-weight query words (default: all).
 //! Timing covers the search call only (index and queries are loaded first, plus one warm-up pass).
 
@@ -13,24 +15,38 @@ use hgs_core::{read_ids, top_terms, write_trec, Csr, Entry, QueryStats};
 use hgs_invidx::InvIndex;
 use std::fs::File;
 use std::io::{BufWriter, Write};
+use std::path::Path;
 use std::time::Instant;
 
-fn main() -> std::io::Result<()> {
+fn main() -> anyhow::Result<()> {
     let a = args();
     let method = need(&a, "method").to_string();
     let k: usize = a.get("k").and_then(|s| s.parse().ok()).unwrap_or(1000);
     let queries = Csr::load(need(&a, "queries"))?;
     let qids = read_ids(need(&a, "query-ids"))?;
     let doc_ids = read_ids(need(&a, "doc-ids"))?;
-    let idx = InvIndex::load(need(&a, "index"))?;
     let qt: usize = a.get("query-terms").and_then(|s| s.parse().ok()).unwrap_or(usize::MAX);
     let qs: Vec<Vec<Entry>> = (0..queries.nrow()).map(|q| top_terms(queries.row(q), qt)).collect();
 
+    let uses_index = matches!(method.as_str(), "daat" | "maxscore" | "bmw");
+    let idx = if uses_index { Some(InvIndex::load(need(&a, "index"))?) } else { None };
+    let graph = if method == "hnsw" {
+        Some(hgs_graph::load(Path::new(need(&a, "graph-dir")), need(&a, "graph"))?)
+    } else {
+        None
+    };
+    let ef: usize = a.get("ef").and_then(|s| s.parse().ok()).unwrap_or(64);
+
     let run = |q: usize, st: &mut QueryStats| -> Vec<(u32, f32)> {
         match method.as_str() {
-            "daat" => idx.search_exhaustive(&qs[q], k, st),
-            "maxscore" => idx.search_maxscore(&qs[q], k, st),
-            "bmw" => idx.search_bmw(&qs[q], k, st),
+            "daat" => idx.as_ref().unwrap().search_exhaustive(&qs[q], k, st),
+            "maxscore" => idx.as_ref().unwrap().search_maxscore(&qs[q], k, st),
+            "bmw" => idx.as_ref().unwrap().search_bmw(&qs[q], k, st),
+            "hnsw" => {
+                let (hits, calls) = hgs_graph::search(graph.as_ref().unwrap(), &qs[q], k, ef);
+                st.docs_scored += calls;
+                hits
+            }
             m => {
                 eprintln!("unknown method {m}");
                 std::process::exit(2)
@@ -38,7 +54,7 @@ fn main() -> std::io::Result<()> {
         }
     };
 
-    // warm-up pass so every method starts with the index in cache
+    // warm-up pass so every method starts with its index in cache
     for q in 0..queries.nrow() {
         run(q, &mut QueryStats::default());
     }

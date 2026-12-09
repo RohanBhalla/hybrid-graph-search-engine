@@ -7,3 +7,4 @@ edition.workspace = true
 hgs-core = { path = "../core" }
 hgs-invidx = { path = "../invidx" }
 hgs-graph = { path = "../graph" }
+anyhow = "1"

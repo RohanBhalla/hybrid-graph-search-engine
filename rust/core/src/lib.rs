@@ -4,8 +4,8 @@ use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::Path;
 
-/// One non-zero entry of a SPLADE vector.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// One non-zero entry of a SPLADE vector. Serializable so hnsw_rs can save graphs.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Entry {
     pub term: u32,
     pub weight: f32,

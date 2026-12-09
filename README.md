@@ -68,7 +68,8 @@ pip install -r python/requirements.txt
 - [x] Data prep: 1M subset (`python/prepare_data.py`), query vectors from Big-ANN
 - [x] In-memory inverted index (8-bit weights, 128-posting blocks, block max scores) + exhaustive DAAT search
 - [x] MaxScore, Block-Max WAND (both safe: same top k as exhaustive), query word pruning (`--query-terms N`)
-- [ ] HNSW build + search, seeded search
+- [x] HNSW build + search with hnsw_rs (`build_hnsw`, `search --method hnsw`), save/reload
+- [ ] Seeded HNSW search (local copy of hnsw_rs)
 - [ ] Hybrid and LADR-style variant
 - [ ] Seismic baseline
 - [ ] Experiments, BEIR, report
