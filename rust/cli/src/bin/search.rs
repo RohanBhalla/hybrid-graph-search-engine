@@ -28,6 +28,7 @@ fn main() -> anyhow::Result<()> {
     let qt: usize = a.get("query-terms").and_then(|s| s.parse().ok()).unwrap_or(usize::MAX);
     let qs: Vec<Vec<Entry>> = (0..queries.nrow()).map(|q| top_terms(queries.row(q), qt)).collect();
 
+    let t_load = Instant::now();
     let uses_index = matches!(method.as_str(), "daat" | "maxscore" | "bmw");
     let idx = if uses_index { Some(InvIndex::load(need(&a, "index"))?) } else { None };
     let graph = if method == "hnsw" {
@@ -35,6 +36,7 @@ fn main() -> anyhow::Result<()> {
     } else {
         None
     };
+    eprintln!("[search] index loaded in {:.1}s", t_load.elapsed().as_secs_f64());
     let ef: usize = a.get("ef").and_then(|s| s.parse().ok()).unwrap_or(64);
 
     let run = |q: usize, st: &mut QueryStats| -> Vec<(u32, f32)> {
@@ -59,6 +61,7 @@ fn main() -> anyhow::Result<()> {
         run(q, &mut QueryStats::default());
     }
 
+    eprintln!("[search] warm-up done");
     let mut out = BufWriter::new(File::create(need(&a, "out"))?);
     let mut stats_out = BufWriter::new(File::create(need(&a, "stats"))?);
     let mut total_us = 0u64;

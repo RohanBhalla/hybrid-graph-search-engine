@@ -206,3 +206,18 @@ configs/   sweep settings     data/  runs/  results/
 - BMW is slow on SPLADE (~50-word queries): matches Mackenzie, Trotman & Lin 2021 ("Wacky Weights")
 - **Targets for HNSW / hybrid:** 95% recall@10 → beat ~12 ms; 90% → beat ~6–7 ms
 - Top 5 words alone find 65% of exact top 10 in 1 ms → promising seeds for the hybrid
+
+## HNSW first results (M=16, efC=100, dev k=10, 2026-12-09)
+Build: 9 min on 8 cores, 2.9 GB peak RAM, 1.6 GB on disk (572 MB graph + 1,032 MB vector copy).
+
+| efSearch | ms/query | Docs scored | Recall@10 vs exact | MRR@10 |
+|---|---|---|---|---|
+| 10 | 0.35 | 390 | 0.526 | 0.382 |
+| 40 | 0.84 | 880 | 0.660 | 0.499 |
+| 160 | 2.25 | 2,489 | 0.724 | 0.560 |
+| 640 | 7.61 | 7,992 | 0.756 | 0.571 |
+| 5000 (100 q) | 44.8 | 45,530 | 0.761 | — |
+
+- **Recall plateaus at ~0.76** even scoring 45K docs → true top-10 docs are hard to reach, not an ef problem
+- Likely cause: inner product is not a distance (a doc is not closest to itself); high-weight "hub" docs fill neighbour lists, normal docs lose incoming links → core RQ3 finding
+- Intermittent SIGBUS (exit 138) when loading the graph: 6 of ~25 runs, all soon after the build; not reproducible later (14 clean runs). Runs now retry and keep logs in runs/logs/
