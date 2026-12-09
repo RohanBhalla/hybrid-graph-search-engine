@@ -252,3 +252,20 @@ Build: 9.7 min on 8 cores, 2.9 GB peak RAM. On disk: 573 MB graph + 24 MB ids (w
 
 **RQ1 so far:** at 90% recall HNSW is ~2.5× faster than MaxScore (2.8 ms vs ~6.5 ms); at 95% they are about even (9.2 ms vs ~10 ms). HNSW scores 30–100× fewer docs, but each graph step costs more.
 **Note:** at the same recall HNSW has lower MRR@10 (0.625 vs 0.674): HNSW tends to miss the very top docs, while pruned MaxScore misses lower-ranked ones. Worth a closer look for the hybrid (seeds should catch the top docs).
+
+## Hybrid results (RQ2) — dev, 1000 queries, k=10, laptop, 1 thread, 2026-12-09
+Hybrid = MaxScore on the query's top t words → top s docs as seeds → HNSW layer-0 search from them (M=16, efC=100 graph).
+Rerank = same seeds re-scored with the full query, no graph (two-step baseline, Mackenzie et al.).
+
+**Fastest setting reaching each recall@10 target (vs exact SPLADE):**
+| Target | HNSW | MaxScore (pruned) | Rerank (no graph) | **Hybrid** |
+|---|---|---|---|---|
+| ≥ 0.90 | 2.96 ms (ef=160) | 7.67 ms (top 20 words) | 1.58 ms (t=5, s=100) | **0.86 ms** (t=3, s=10, ef=20) |
+| ≥ 0.95 | 9.55 ms (ef=640) | 11.9 ms (top 30 words) | 3.17 ms (t=5, s=1000) | **0.98 ms** (t=3, s=100, ef=10) |
+| ≥ 0.99 | — | 19.6 ms (all words) | 4.22 ms (t=10, s=100) | **2.40 ms** (t=5, s=100, ef=20) |
+
+- Hybrid MRR@10 0.664–0.675 ≈ exact (0.675); plain HNSW only 0.62–0.65 at the same recall
+- Graph adds real value over seeds alone: t=3 s=10 → rerank 0.497 recall, hybrid 0.928 (+0.4 ms)
+- Seed step is most of the hybrid's time (0.45 of 0.98 ms at the 95% point); graph needs only 10–20 hops vs 170–650 for plain HNSW
+- Speedups: ~10× vs HNSW and MaxScore at 95%; 1.8–3.2× vs the two-step rerank baseline
+- Still to check: DL19/DL20 (nDCG@10), seeding ablation (random seeds), LADR-style variant, Seismic

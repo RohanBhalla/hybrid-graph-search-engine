@@ -11,7 +11,11 @@
 //!   = MaxScore on the query's top `seed-terms` words for the top `seeds` docs, then the HNSW
 //!     layer-0 search starts from those docs (full query scores) instead of HNSW's entry point.
 //!
-//! Methods: daat (exhaustive), maxscore, bmw, hnsw, hybrid. Coming: ladr.
+//! Two-step rerank baseline (no graph; Mackenzie et al.): same seed step, then re-score the
+//! seeds with the full query and keep the top k:
+//!   search --method rerank --docs data/docs_1m.csr --seed-terms 3 --seeds 100 ...
+//!
+//! Methods: daat (exhaustive), maxscore, bmw, hnsw, hybrid, rerank. Coming: ladr.
 //! --query-terms N keeps only the N highest-weight query words (default: all).
 //! Timing covers the search call only (index and queries are loaded first, plus one warm-up pass).
 
@@ -34,7 +38,7 @@ fn main() -> anyhow::Result<()> {
     let qs: Vec<Vec<Entry>> = (0..queries.nrow()).map(|q| top_terms(queries.row(q), qt)).collect();
 
     let t_load = Instant::now();
-    let uses_index = matches!(method.as_str(), "daat" | "maxscore" | "bmw" | "hybrid");
+    let uses_index = matches!(method.as_str(), "daat" | "maxscore" | "bmw" | "hybrid" | "rerank");
     let uses_graph = matches!(method.as_str(), "hnsw" | "hybrid");
     let idx = if uses_index { Some(InvIndex::load(need(&a, "index"))?) } else { None };
     let graph = if uses_graph {
@@ -44,6 +48,7 @@ fn main() -> anyhow::Result<()> {
         None
     };
     eprintln!("[search] index loaded in {:.1}s", t_load.elapsed().as_secs_f64());
+    let fwd = if method == "rerank" { Some(Csr::load(need(&a, "docs"))?) } else { None };
     let ef: usize = a.get("ef").and_then(|s| s.parse().ok()).unwrap_or(64);
     let seed_terms: usize = a.get("seed-terms").and_then(|s| s.parse().ok()).unwrap_or(5);
     let n_seeds: usize = a.get("seeds").and_then(|s| s.parse().ok()).unwrap_or(10);
@@ -60,6 +65,21 @@ fn main() -> anyhow::Result<()> {
                 st.docs_scored += r.calls;
                 st.hops += r.hops;
                 r.hits
+            }
+            "rerank" => {
+                let t = Instant::now();
+                let mut seed_st = QueryStats::default();
+                let seeds = idx.as_ref().unwrap().search_maxscore(&seed_qs[q], n_seeds, &mut seed_st);
+                st.seed_micros = t.elapsed().as_micros() as u64;
+                st.seed_docs = seed_st.docs_scored;
+                st.postings_read += seed_st.postings_read;
+                let docs = fwd.as_ref().unwrap();
+                let mut top = hgs_core::TopK::new(k);
+                for (d, _) in &seeds {
+                    top.push(*d, hgs_core::dot_merge(&qs[q], docs.row(*d as usize)));
+                }
+                st.docs_scored += seed_st.docs_scored + seeds.len() as u64;
+                top.into_sorted()
             }
             "hybrid" => {
                 let t = Instant::now();
