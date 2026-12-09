@@ -16,13 +16,15 @@
 //! Seeded search (the hybrid): `search_from_seeds` skips HNSW's upper layers and starts the layer-0
 //! search from given docs (vendored hnsw_rs, see rust/vendor/hnsw_rs/VENDORED.md).
 //!
-//! TODO
-//! - LADR-style variant: flat k-NN graph + neighbour expansion
+//! LADR-style variant (Kulkarni et al., SIGIR 2023): score the seeds, then their neighbours in a
+//! doc graph. We reuse HNSW's layer-0 neighbour lists as that graph (`Adjacency`); the LADR paper
+//! found approximate (HNSW-built) graphs about on par with exact k-NN graphs.
 
-use hgs_core::{dot_merge, Csr, Entry};
+use hgs_core::{dot_merge, Csr, Entry, TopK};
 use hnsw_rs::anndists::dist::distances::Distance;
 use hnsw_rs::prelude::{AnnT, Hnsw, HnswIo, Neighbour, Point};
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -180,12 +182,12 @@ pub fn save(g: &Graph, dir: &Path, name: &str) -> anyhow::Result<()> {
 }
 
 /// Reload a saved graph. `docs` must be the same plain (un-augmented) doc vectors it was built on.
-pub fn load(dir: &Path, name: &str, docs: &Csr) -> anyhow::Result<Graph> {
+pub fn load(dir: &Path, name: &str, docs: Arc<Csr>) -> anyhow::Result<Graph> {
     let kind = Kind::from_line(std::fs::read_to_string(dir.join(format!("{name}.c")))?.trim())?;
     let dist = match kind {
-        Kind::Dot { .. } => SparseDist::new(kind, Arc::new(docs.clone())),
+        Kind::Dot { .. } => SparseDist::new(kind, docs.clone()),
         Kind::L2 { m2 } => {
-            let d = SparseDist::l2(docs);
+            let d = SparseDist::l2(&docs);
             anyhow::ensure!(d.kind == Kind::L2 { m2 }, "docs differ from the ones the graph was built on");
             d
         }
@@ -247,6 +249,79 @@ pub fn search_from_seeds(g: &Graph, table: &SeedTable, q: &[Entry], seeds: &[u32
     let points: Vec<Arc<Point<'static, u32>>> =
         seeds.iter().filter_map(|&s| table.0.get(s as usize).and_then(|p| p.clone())).collect();
     run_query(g, q, |g| g.search_from_points(&[QUERY_ID], &points, k, ef))
+}
+
+/// Layer-0 neighbour lists by doc row (HNSW's diversified neighbours, at most 2m per doc).
+pub struct Adjacency(pub Vec<Vec<u32>>);
+
+impl Adjacency {
+    pub fn new(table: &SeedTable) -> Self {
+        Adjacency(
+            table.0.iter()
+                .map(|p| p.as_ref().map(|p| p.get_neighborhood_id()[0].iter().map(|n| n.d_id as u32).collect()).unwrap_or_default())
+                .collect(),
+        )
+    }
+
+    pub fn avg_degree(&self) -> f64 {
+        self.0.iter().map(|v| v.len()).sum::<usize>() as f64 / self.0.len().max(1) as f64
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum LadrMode {
+    /// score seeds + all neighbours of every seed, once
+    Proactive,
+    /// repeat: expand the neighbours of the current top `c` until the top `c` is all expanded
+    Adaptive { c: usize },
+}
+
+/// LADR-style search from seed docs. Scores with the full query (same scorer as the graph search).
+/// Returns (top k, docs scored, docs expanded).
+pub fn ladr(adj: &Adjacency, docs: &Csr, q: &[Entry], seeds: &[u32], k: usize, mode: LadrMode) -> (Vec<(u32, f32)>, u64, u64) {
+    let mut scored: HashMap<u32, f32> = HashMap::with_capacity(4096);
+    let score = |d: u32, scored: &mut HashMap<u32, f32>| {
+        scored.entry(d).or_insert_with(|| dot_merge(q, docs.row(d as usize)));
+    };
+    for &s in seeds {
+        score(s, &mut scored);
+    }
+    let mut expanded = 0u64;
+    match mode {
+        LadrMode::Proactive => {
+            for &s in seeds {
+                for &n in &adj.0[s as usize] {
+                    score(n, &mut scored);
+                }
+                expanded += 1;
+            }
+        }
+        LadrMode::Adaptive { c } => {
+            let mut done: HashSet<u32> = HashSet::new();
+            loop {
+                let mut top = TopK::new(c);
+                for (&d, &v) in &scored {
+                    top.push(d, v);
+                }
+                let todo: Vec<u32> = top.into_sorted().into_iter().map(|h| h.0).filter(|d| !done.contains(d)).collect();
+                if todo.is_empty() {
+                    break;
+                }
+                for d in todo {
+                    done.insert(d);
+                    expanded += 1;
+                    for &n in &adj.0[d as usize] {
+                        score(n, &mut scored);
+                    }
+                }
+            }
+        }
+    }
+    let mut top = TopK::new(k);
+    for (&d, &v) in &scored {
+        top.push(d, v);
+    }
+    (top.into_sorted(), scored.len() as u64, expanded)
 }
 
 impl Clone for SparseDist {
@@ -317,7 +392,7 @@ mod tests {
         assert!(r > 0.9, "dot recall {r}");
         let dir = std::env::temp_dir().join("hgs_hnsw_test");
         save(&g, &dir, "dot").unwrap();
-        let g2 = load(&dir, "dot", &docs).unwrap();
+        let g2 = load(&dir, "dot", Arc::new(docs.clone())).unwrap();
         assert_eq!(recall(&g2, &docs, &qs, 100), r);
     }
 
@@ -332,7 +407,7 @@ mod tests {
         assert!(rl < rd, "l2 {rl} vs dot {rd}");
         let dir = std::env::temp_dir().join("hgs_hnsw_test");
         save(&gl, &dir, "l2").unwrap();
-        assert_eq!(recall(&load(&dir, "l2", &docs).unwrap(), &docs, &qs, 100), rl);
+        assert_eq!(recall(&load(&dir, "l2", Arc::new(docs.clone())).unwrap(), &docs, &qs, 100), rl);
     }
 
     #[test]
@@ -357,6 +432,32 @@ mod tests {
             assert_eq!(search_from_seeds(&g, &table, q, &[], 10, 40).hits, search(&g, q, 10, 40).hits);
         }
         assert!(seeded >= plain, "seeded {seeded} vs plain {plain}");
+    }
+
+    #[test]
+    fn ladr_finds_top_docs_from_seeds() {
+        let (docs, qs) = random_corpus();
+        let g = build(Params { m: 16, ef_construction: 100 }, SparseDist::dot(Arc::new(docs.clone()), &[&qs]));
+        let adj = Adjacency::new(&SeedTable::new(&g));
+        assert!(adj.avg_degree() > 5.0);
+        let (mut pro, mut ada) = (0, 0);
+        for qi in 0..qs.nrow() {
+            let q = qs.row(qi);
+            let mut exact: Vec<(u32, f32)> = (0..docs.nrow()).map(|d| (d as u32, dot_merge(q, docs.row(d)))).collect();
+            exact.sort_by(|a, b| b.1.total_cmp(&a.1));
+            let top: Vec<u32> = exact[..10].iter().map(|e| e.0).collect();
+            let seeds: Vec<u32> = exact[5..15].iter().map(|e| e.0).collect(); // decent but not perfect
+            let (p, np, _) = ladr(&adj, &docs, q, &seeds, 10, LadrMode::Proactive);
+            let (a, na, ea) = ladr(&adj, &docs, q, &seeds, 10, LadrMode::Adaptive { c: 10 });
+            assert!(np >= seeds.len() as u64 && na >= np && ea >= 10);
+            for h in p.iter().chain(&a) {
+                assert!((h.1 - dot_merge(q, docs.row(h.0 as usize))).abs() < 1e-5);
+            }
+            pro += p.iter().filter(|h| top.contains(&h.0)).count();
+            ada += a.iter().filter(|h| top.contains(&h.0)).count();
+        }
+        // adaptive keeps expanding, so it finds at least as much as proactive
+        assert!(ada >= pro && pro > 100, "pro {pro} ada {ada}");
     }
 
     #[test]

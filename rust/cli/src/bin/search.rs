@@ -1,62 +1,101 @@
 //! Run one search method over a query set. Writes a TREC run + one stats JSON line per query.
 //!
-//! Inverted index (--index index/invidx.bin):
-//!   search --method maxscore --index index/invidx.bin ...
-//! HNSW (--docs data/docs_1m.csr --graph-dir index --graph hnsw_m16_efc100 --ef 64):
-//!   search --method hnsw --docs data/docs_1m.csr --graph-dir index --graph hnsw_m16_efc100 --ef 64 ...
 //! Common: --queries q.csr --query-ids qids.txt --doc-ids doc_ids_1m.txt --k 10 --out run.trec --stats run.jsonl
+//! Inverted index needs --index index/invidx.bin. Graph methods need --docs data/docs_1m.csr
+//! --graph-dir index --graph hnsw_m16_efc100.
 //!
-//! Hybrid (needs both --index and the graph args):
-//!   search --method hybrid --seed-terms 5 --seeds 10 --ef 40 ...
-//!   = MaxScore on the query's top `seed-terms` words for the top `seeds` docs, then the HNSW
-//!     layer-0 search starts from those docs (full query scores) instead of HNSW's entry point.
+//! Methods
+//!   daat | maxscore | bmw     inverted index (exhaustive / MaxScore / Block-Max WAND)
+//!   hnsw --ef N               plain HNSW
+//!   hybrid --seed-terms t --seeds s --ef N
+//!                             MaxScore on the query's top t words -> top s docs = seeds, then the
+//!                             HNSW layer-0 search starts from them (full query scores)
+//!   rerank --seed-terms t --seeds s
+//!                             two-step baseline (Mackenzie et al.): re-score the seeds, no graph
+//!   ladr-pro / ladr-ada --seed-terms t --seeds s [--depth c]
+//!                             LADR-style (Kulkarni et al.): score seeds + their layer-0 neighbours,
+//!                             once (pro) or until the top c is all expanded (ada, default c = k)
 //!
-//! Two-step rerank baseline (no graph; Mackenzie et al.): same seed step, then re-score the
-//! seeds with the full query and keep the top k:
-//!   search --method rerank --docs data/docs_1m.csr --seed-terms 3 --seeds 100 ...
-//!
-//! Methods: daat (exhaustive), maxscore, bmw, hnsw, hybrid, rerank. Coming: ladr.
-//! --query-terms N keeps only the N highest-weight query words (default: all).
-//! Timing covers the search call only (index and queries are loaded first, plus one warm-up pass).
+//! --seed-mode words|random   (hybrid, ladr) random = s random docs as seeds (ablation T6)
+//! --query-terms N            keep only the N highest-weight query words (default: all)
+//! Timing covers the search call only (indexes and queries are loaded first, plus one warm-up pass).
 
 use hgs_cli::{args, need};
-use hgs_core::{read_ids, top_terms, write_trec, Csr, Entry, QueryStats};
+use hgs_core::{dot_merge, read_ids, top_terms, write_trec, Csr, Entry, QueryStats, TopK};
+use hgs_graph::{Adjacency, LadrMode, SeedTable};
 use hgs_invidx::InvIndex;
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Instant;
 
 fn main() -> anyhow::Result<()> {
     let a = args();
     let method = need(&a, "method").to_string();
-    let k: usize = a.get("k").and_then(|s| s.parse().ok()).unwrap_or(1000);
+    let num = |key: &str, default: usize| a.get(key).and_then(|s| s.parse().ok()).unwrap_or(default);
+    let k = num("k", 1000);
     let queries = Csr::load(need(&a, "queries"))?;
     let qids = read_ids(need(&a, "query-ids"))?;
     let doc_ids = read_ids(need(&a, "doc-ids"))?;
-    let qt: usize = a.get("query-terms").and_then(|s| s.parse().ok()).unwrap_or(usize::MAX);
-    let qs: Vec<Vec<Entry>> = (0..queries.nrow()).map(|q| top_terms(queries.row(q), qt)).collect();
+    let qs: Vec<Vec<Entry>> = (0..queries.nrow()).map(|q| top_terms(queries.row(q), num("query-terms", usize::MAX))).collect();
+
+    let m = method.as_str();
+    let seeded = matches!(m, "hybrid" | "rerank" | "ladr-pro" | "ladr-ada");
+    let uses_index = matches!(m, "daat" | "maxscore" | "bmw") || seeded;
+    let uses_docs = matches!(m, "hnsw") || seeded;
+    let uses_graph = matches!(m, "hnsw" | "hybrid" | "ladr-pro" | "ladr-ada");
 
     let t_load = Instant::now();
-    let uses_index = matches!(method.as_str(), "daat" | "maxscore" | "bmw" | "hybrid" | "rerank");
-    let uses_graph = matches!(method.as_str(), "hnsw" | "hybrid");
     let idx = if uses_index { Some(InvIndex::load(need(&a, "index"))?) } else { None };
+    let docs = if uses_docs { Some(Arc::new(Csr::load(need(&a, "docs"))?)) } else { None };
     let graph = if uses_graph {
-        let docs = Csr::load(need(&a, "docs"))?;
-        Some(hgs_graph::load(Path::new(need(&a, "graph-dir")), need(&a, "graph"), &docs)?)
+        Some(hgs_graph::load(Path::new(need(&a, "graph-dir")), need(&a, "graph"), docs.clone().unwrap())?)
     } else {
         None
     };
-    eprintln!("[search] index loaded in {:.1}s", t_load.elapsed().as_secs_f64());
-    let fwd = if method == "rerank" { Some(Csr::load(need(&a, "docs"))?) } else { None };
-    let ef: usize = a.get("ef").and_then(|s| s.parse().ok()).unwrap_or(64);
-    let seed_terms: usize = a.get("seed-terms").and_then(|s| s.parse().ok()).unwrap_or(5);
-    let n_seeds: usize = a.get("seeds").and_then(|s| s.parse().ok()).unwrap_or(10);
-    let table = graph.as_ref().filter(|_| method == "hybrid").map(hgs_graph::SeedTable::new);
-    let seed_qs: Vec<Vec<Entry>> = qs.iter().map(|q| top_terms(q, seed_terms)).collect();
+    let table = graph.as_ref().filter(|_| uses_graph && seeded).map(SeedTable::new);
+    let adj = if m.starts_with("ladr") { table.as_ref().map(Adjacency::new) } else { None };
+    if let Some(adj) = &adj {
+        eprintln!("[search] layer-0 adjacency: {:.1} neighbours/doc", adj.avg_degree());
+    }
+    eprintln!("[search] loaded in {:.1}s", t_load.elapsed().as_secs_f64());
+
+    let ef = num("ef", 64);
+    let n_seeds = num("seeds", 10);
+    let depth = num("depth", k);
+    let random_seeds = a.get("seed-mode").map(|s| s.as_str()) == Some("random");
+    let seed_qs: Vec<Vec<Entry>> = qs.iter().map(|q| top_terms(q, num("seed-terms", 5))).collect();
+    let n_docs = docs.as_ref().map(|d| d.nrow()).unwrap_or(0) as u64;
+
+    // seed step shared by hybrid / rerank / ladr: returns seed doc rows
+    let seed_step = |q: usize, st: &mut QueryStats| -> Vec<u32> {
+        let t = Instant::now();
+        let seeds = if random_seeds {
+            // fixed per query, so every run sees the same seeds
+            let mut x = 0x9E37_79B9_7F4A_7C15u64 ^ (q as u64 + 1);
+            (0..n_seeds)
+                .map(|_| {
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    (x % n_docs) as u32
+                })
+                .collect()
+        } else {
+            let mut seed_st = QueryStats::default();
+            let s: Vec<u32> = idx.as_ref().unwrap().search_maxscore(&seed_qs[q], n_seeds, &mut seed_st).iter().map(|h| h.0).collect();
+            st.seed_docs = seed_st.docs_scored;
+            st.postings_read += seed_st.postings_read;
+            st.docs_scored += seed_st.docs_scored;
+            s
+        };
+        st.seed_micros = t.elapsed().as_micros() as u64;
+        seeds
+    };
 
     let run = |q: usize, st: &mut QueryStats| -> Vec<(u32, f32)> {
-        match method.as_str() {
+        match m {
             "daat" => idx.as_ref().unwrap().search_exhaustive(&qs[q], k, st),
             "maxscore" => idx.as_ref().unwrap().search_maxscore(&qs[q], k, st),
             "bmw" => idx.as_ref().unwrap().search_bmw(&qs[q], k, st),
@@ -67,34 +106,32 @@ fn main() -> anyhow::Result<()> {
                 r.hits
             }
             "rerank" => {
-                let t = Instant::now();
-                let mut seed_st = QueryStats::default();
-                let seeds = idx.as_ref().unwrap().search_maxscore(&seed_qs[q], n_seeds, &mut seed_st);
-                st.seed_micros = t.elapsed().as_micros() as u64;
-                st.seed_docs = seed_st.docs_scored;
-                st.postings_read += seed_st.postings_read;
-                let docs = fwd.as_ref().unwrap();
-                let mut top = hgs_core::TopK::new(k);
-                for (d, _) in &seeds {
-                    top.push(*d, hgs_core::dot_merge(&qs[q], docs.row(*d as usize)));
+                let seeds = seed_step(q, st);
+                let docs = docs.as_ref().unwrap();
+                let mut top = TopK::new(k);
+                for &d in &seeds {
+                    top.push(d, dot_merge(&qs[q], docs.row(d as usize)));
                 }
-                st.docs_scored += seed_st.docs_scored + seeds.len() as u64;
+                st.docs_scored += seeds.len() as u64;
                 top.into_sorted()
             }
             "hybrid" => {
-                let t = Instant::now();
-                let mut seed_st = QueryStats::default();
-                let seeds: Vec<u32> = idx.as_ref().unwrap().search_maxscore(&seed_qs[q], n_seeds, &mut seed_st).iter().map(|h| h.0).collect();
-                st.seed_micros = t.elapsed().as_micros() as u64;
-                st.seed_docs = seed_st.docs_scored;
-                st.postings_read += seed_st.postings_read;
+                let seeds = seed_step(q, st);
                 let r = hgs_graph::search_from_seeds(graph.as_ref().unwrap(), table.as_ref().unwrap(), &qs[q], &seeds, k, ef);
-                st.docs_scored += seed_st.docs_scored + r.calls;
+                st.docs_scored += r.calls;
                 st.hops += r.hops;
                 r.hits
             }
-            m => {
-                eprintln!("unknown method {m}");
+            "ladr-pro" | "ladr-ada" => {
+                let seeds = seed_step(q, st);
+                let mode = if m == "ladr-pro" { LadrMode::Proactive } else { LadrMode::Adaptive { c: depth } };
+                let (hits, scored, expanded) = hgs_graph::ladr(adj.as_ref().unwrap(), docs.as_ref().unwrap(), &qs[q], &seeds, k, mode);
+                st.docs_scored += scored;
+                st.hops += expanded;
+                hits
+            }
+            other => {
+                eprintln!("unknown method {other}");
                 std::process::exit(2)
             }
         }
@@ -104,8 +141,8 @@ fn main() -> anyhow::Result<()> {
     for q in 0..queries.nrow() {
         run(q, &mut QueryStats::default());
     }
-
     eprintln!("[search] warm-up done");
+
     let mut out = BufWriter::new(File::create(need(&a, "out"))?);
     let mut stats_out = BufWriter::new(File::create(need(&a, "stats"))?);
     let mut total_us = 0u64;

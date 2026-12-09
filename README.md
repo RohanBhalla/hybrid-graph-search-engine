@@ -72,6 +72,6 @@ pip install -r python/requirements.txt
 - [x] HNSW build + search with hnsw_rs (`build_hnsw`, `search --method hnsw`), save/reload
 - [x] Seeded HNSW search (vendored hnsw_rs in `rust/vendor/hnsw_rs`, see VENDORED.md)
 - [x] Hybrid: `search --method hybrid --seed-terms t --seeds s --ef N`
-- [ ] LADR-style variant
+- [x] LADR-style variant (`ladr-pro`, `ladr-ada`) on HNSW layer-0 neighbour lists; two-step `rerank` baseline; `--seed-mode random` ablation
 - [ ] Seismic baseline
 - [ ] Experiments, BEIR, report
