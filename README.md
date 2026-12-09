@@ -67,7 +67,7 @@ pip install -r python/requirements.txt
 - [x] hnsw_rs sparse distance (`C − dot`) with a call counter
 - [x] Data prep: 1M subset (`python/prepare_data.py`), query vectors from Big-ANN
 - [x] In-memory inverted index (8-bit weights, 128-posting blocks, block max scores) + exhaustive DAAT search
-- [ ] MaxScore, Block-Max WAND, query word pruning
+- [x] MaxScore, Block-Max WAND (both safe: same top k as exhaustive), query word pruning (`--query-terms N`)
 - [ ] HNSW build + search, seeded search
 - [ ] Hybrid and LADR-style variant
 - [ ] Seismic baseline

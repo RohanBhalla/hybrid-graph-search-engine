@@ -153,6 +153,18 @@ impl DenseQuery {
     }
 }
 
+/// The n highest-weight terms of a query (query word pruning; also the hybrid's seed words).
+/// Returned sorted by term id, like every other vector here.
+pub fn top_terms(q: &[Entry], n: usize) -> Vec<Entry> {
+    let mut v = q.to_vec();
+    if n < v.len() {
+        v.sort_by(|a, b| b.weight.total_cmp(&a.weight).then(a.term.cmp(&b.term)));
+        v.truncate(n);
+        v.sort_unstable_by_key(|e| e.term);
+    }
+    v
+}
+
 /// Keeps the k highest-scoring docs seen so far (min-heap on score).
 pub struct TopK {
     k: usize,

@@ -4,11 +4,12 @@
 //!        --query-ids data/qids_dl19.txt --doc-ids data/doc_ids_1m.txt --k 1000 \
 //!        --out runs/daat_dl19.trec --stats runs/daat_dl19.stats.jsonl
 //!
-//! Methods so far: daat (exhaustive). Coming: maxscore, bmw, hnsw, hybrid, ladr.
+//! Methods so far: daat (exhaustive), maxscore, bmw. Coming: hnsw, hybrid, ladr.
+//! --query-terms N keeps only the N highest-weight query words (default: all).
 //! Timing covers the search call only (index and queries are loaded first, plus one warm-up pass).
 
 use hgs_cli::{args, need};
-use hgs_core::{read_ids, write_trec, Csr, QueryStats};
+use hgs_core::{read_ids, top_terms, write_trec, Csr, Entry, QueryStats};
 use hgs_invidx::InvIndex;
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -22,10 +23,14 @@ fn main() -> std::io::Result<()> {
     let qids = read_ids(need(&a, "query-ids"))?;
     let doc_ids = read_ids(need(&a, "doc-ids"))?;
     let idx = InvIndex::load(need(&a, "index"))?;
+    let qt: usize = a.get("query-terms").and_then(|s| s.parse().ok()).unwrap_or(usize::MAX);
+    let qs: Vec<Vec<Entry>> = (0..queries.nrow()).map(|q| top_terms(queries.row(q), qt)).collect();
 
     let run = |q: usize, st: &mut QueryStats| -> Vec<(u32, f32)> {
         match method.as_str() {
-            "daat" => idx.search_exhaustive(queries.row(q), k, st),
+            "daat" => idx.search_exhaustive(&qs[q], k, st),
+            "maxscore" => idx.search_maxscore(&qs[q], k, st),
+            "bmw" => idx.search_bmw(&qs[q], k, st),
             m => {
                 eprintln!("unknown method {m}");
                 std::process::exit(2)

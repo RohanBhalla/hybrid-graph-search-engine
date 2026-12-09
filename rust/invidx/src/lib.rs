@@ -8,7 +8,7 @@
 //!
 //! Doc ids are row numbers in docs_1m.csr (0..n). Scores are sum(query weight * u8 weight) * scale.
 
-use hgs_core::{Csr, Entry, TopK};
+use hgs_core::{Csr, Entry, QueryStats, TopK};
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::Path;
@@ -140,14 +140,28 @@ impl InvIndex {
         Cursor::new(self, term)
     }
 
+    /// Open a cursor for every query term that has postings: (cursor, query weight, upper bound).
+    /// Scores inside the search loops are unscaled (query weight * u8 weight); `finish` scales them.
+    fn open(&self, q: &[Entry]) -> Vec<(Cursor<'_>, f32, f32)> {
+        q.iter()
+            .filter(|e| (e.term as usize) < self.terms.len() && self.terms[e.term as usize].df > 0)
+            .map(|e| {
+                let c = self.cursor(e.term);
+                let ub = e.weight * c.max_w() as f32 * (1.0 + 1e-6); // tiny margin for float rounding
+                (c, e.weight, ub)
+            })
+            .collect()
+    }
+
+    fn finish(&self, top: TopK, cs: &[(Cursor, f32, f32)], stats: &mut QueryStats) -> Vec<(u32, f32)> {
+        stats.postings_read += cs.iter().map(|c| c.0.postings_read).sum::<u64>();
+        top.into_sorted().into_iter().map(|(d, s)| (d, s * self.scale)).collect()
+    }
+
     /// Exhaustive document-at-a-time search: scores every doc that has any query term.
     /// Correctness baseline for MaxScore / BMW.
-    pub fn search_exhaustive(&self, q: &[Entry], k: usize, stats: &mut hgs_core::QueryStats) -> Vec<(u32, f32)> {
-        let mut cs: Vec<(Cursor, f32)> = q
-            .iter()
-            .filter(|e| (e.term as usize) < self.terms.len() && self.terms[e.term as usize].df > 0)
-            .map(|e| (self.cursor(e.term), e.weight))
-            .collect();
+    pub fn search_exhaustive(&self, q: &[Entry], k: usize, stats: &mut QueryStats) -> Vec<(u32, f32)> {
+        let mut cs = self.open(q);
         let mut top = TopK::new(k);
         loop {
             let d = cs.iter().map(|c| c.0.doc()).min().unwrap_or(END);
@@ -155,17 +169,132 @@ impl InvIndex {
                 break;
             }
             let mut s = 0.0f32;
-            for (c, w) in cs.iter_mut() {
+            for (c, w, _) in cs.iter_mut() {
                 if c.doc() == d {
                     s += *w * c.weight() as f32;
                     c.next();
                 }
             }
             stats.docs_scored += 1;
-            top.push(d, s * self.scale);
+            top.push(d, s);
         }
-        stats.postings_read += cs.iter().map(|c| c.0.postings_read).sum::<u64>();
-        top.into_sorted()
+        self.finish(top, &cs, stats)
+    }
+
+    /// MaxScore (Turtle & Flood). Lists sorted by upper bound; the low-bound prefix whose bounds
+    /// sum to <= threshold is "non-essential": a doc found only there cannot enter the top k,
+    /// so candidates come from the essential lists only. Safe: same top k as exhaustive.
+    pub fn search_maxscore(&self, q: &[Entry], k: usize, stats: &mut QueryStats) -> Vec<(u32, f32)> {
+        let mut cs = self.open(q);
+        cs.sort_by(|a, b| a.2.total_cmp(&b.2));
+        let n = cs.len();
+        let mut prefix = vec![0.0f32; n + 1];
+        for i in 0..n {
+            prefix[i + 1] = prefix[i] + cs[i].2;
+        }
+        let mut top = TopK::new(k);
+        let mut pivot = 0; // lists [0, pivot) are non-essential
+        loop {
+            let theta = top.threshold();
+            while pivot < n && prefix[pivot + 1] <= theta {
+                pivot += 1;
+            }
+            if pivot == n {
+                break;
+            }
+            let d = cs[pivot..].iter().map(|c| c.0.doc()).min().unwrap();
+            if d == END {
+                break;
+            }
+            let mut s = 0.0f32;
+            for (c, w, _) in cs[pivot..].iter_mut() {
+                if c.doc() == d {
+                    s += *w * c.weight() as f32;
+                    c.next();
+                }
+            }
+            // non-essential lists, highest bound first; stop once d cannot make it
+            for i in (0..pivot).rev() {
+                if s + prefix[i + 1] <= theta {
+                    break;
+                }
+                if cs[i].0.next_geq(d) == d {
+                    s += cs[i].1 * cs[i].0.weight() as f32;
+                }
+            }
+            stats.docs_scored += 1;
+            top.push(d, s);
+        }
+        self.finish(top, &cs, stats)
+    }
+
+    /// Block-Max WAND (Ding & Suel). WAND picks a pivot doc from list-wide bounds, then the
+    /// per-block maxima at that doc either confirm it is worth scoring or let every list jump
+    /// past the current blocks. Safe: same top k as exhaustive.
+    pub fn search_bmw(&self, q: &[Entry], k: usize, stats: &mut QueryStats) -> Vec<(u32, f32)> {
+        let mut cs = self.open(q);
+        let n = cs.len();
+        let mut top = TopK::new(k);
+        loop {
+            cs.sort_by_key(|c| c.0.doc()); // nearly sorted each round, so this is cheap
+            let theta = top.threshold();
+
+            // pivot: first list where the bounds of all lists up to it exceed theta
+            let mut acc = 0.0f32;
+            let mut pivot = None;
+            for i in 0..n {
+                if cs[i].0.doc() == END {
+                    break;
+                }
+                acc += cs[i].2;
+                if acc > theta {
+                    pivot = Some(i);
+                    break;
+                }
+            }
+            let Some(mut p) = pivot else { break };
+            let pd = cs[p].0.doc();
+            while p + 1 < n && cs[p + 1].0.doc() == pd {
+                p += 1;
+            }
+
+            // block-max bound at pd, and the first doc past any of these blocks
+            let mut bsum = 0.0f32;
+            let mut next_d = if p + 1 < n { cs[p + 1].0.doc() } else { END };
+            for c in cs[..=p].iter_mut() {
+                let (m, last) = c.0.shallow(pd);
+                bsum += c.1 * m as f32;
+                next_d = next_d.min(last.saturating_add(1));
+            }
+
+            if bsum > theta {
+                if cs[0].0.doc() == pd {
+                    let mut s = 0.0f32;
+                    for c in cs[..=p].iter_mut() {
+                        s += c.1 * c.0.weight() as f32;
+                        c.0.next();
+                    }
+                    stats.docs_scored += 1;
+                    top.push(pd, s);
+                } else {
+                    // no doc before pd can beat theta: move every list still behind it up to pd
+                    for c in cs[..p].iter_mut() {
+                        if c.0.doc() < pd {
+                            c.0.next_geq(pd);
+                        }
+                    }
+                }
+            } else {
+                // nothing in [pd, next_d) can beat theta (and nothing before pd can either):
+                // every list up to the pivot jumps to next_d
+                for c in cs[..=p].iter_mut() {
+                    if c.0.doc() < next_d {
+                        c.0.next_geq(next_d);
+                    }
+                }
+            }
+        }
+        self.finish(top, &cs, stats)
     }
 
     // ---------- save / load ----------
@@ -244,6 +373,8 @@ pub struct Cursor<'a> {
     term: TermMeta,
     n_blocks: usize,
     block: usize,
+    /// Block pointer for BMW's block-max checks; moves ahead without decoding.
+    sblock: usize,
     docids: [u32; BLOCK],
     len: usize,
     decoded: bool,
@@ -260,6 +391,7 @@ impl<'a> Cursor<'a> {
             term: t,
             n_blocks: (t.df as usize).div_ceil(BLOCK),
             block: 0,
+            sblock: 0,
             docids: [0; BLOCK],
             len: 0,
             decoded: false,
@@ -294,6 +426,21 @@ impl<'a> Cursor<'a> {
     #[inline]
     fn meta(&self, b: usize) -> &BlockMeta {
         &self.idx.blocks[self.term.first_block as usize + b]
+    }
+
+    /// (max weight, last doc id) of the block that holds the first doc >= d, without decoding it.
+    /// (0, END) if the list has no doc >= d.
+    pub fn shallow(&mut self, d: u32) -> (u8, u32) {
+        self.sblock = self.sblock.max(self.block);
+        while self.sblock < self.n_blocks && self.meta(self.sblock).last < d {
+            self.sblock += 1;
+        }
+        if self.sblock == self.n_blocks {
+            (0, END)
+        } else {
+            let m = self.meta(self.sblock);
+            (m.max_w, m.last)
+        }
     }
 
     /// Move to the next posting.
@@ -349,7 +496,6 @@ impl<'a> Cursor<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hgs_core::QueryStats;
 
     /// 600 docs, 5 terms, so some lists span several blocks.
     fn toy() -> Csr {
@@ -426,6 +572,54 @@ mod tests {
             assert!((g.1 - w.1 * idx.scale).abs() < 1e-4, "{g:?} vs {w:?}");
         }
         assert_eq!(got.len(), 20);
+    }
+
+    /// Bigger random index (many blocks per list, uneven block maxima) for the safe-method checks.
+    fn random_docs(n: u32, terms: u32, seed: u64) -> Csr {
+        let mut x = seed;
+        let mut rnd = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        let mut indptr = vec![0];
+        let mut entries = vec![];
+        for _ in 0..n {
+            for t in 0..terms {
+                if rnd() % (t as u64 + 2) == 0 {
+                    entries.push(Entry { term: t, weight: 0.01 + (rnd() % 1000) as f32 / 300.0 });
+                }
+            }
+            indptr.push(entries.len());
+        }
+        Csr { ncol: terms as usize, indptr, entries }
+    }
+
+    #[test]
+    fn maxscore_and_bmw_match_exhaustive() {
+        let docs = random_docs(20_000, 12, 42);
+        let idx = InvIndex::build(&docs);
+        let queries: Vec<Vec<Entry>> = vec![
+            (0..12).map(|t| Entry { term: t, weight: 0.2 + t as f32 * 0.3 }).collect(),
+            vec![Entry { term: 0, weight: 3.0 }, Entry { term: 11, weight: 0.1 }],
+            vec![Entry { term: 5, weight: 1.0 }],
+            (0..12).step_by(3).map(|t| Entry { term: t, weight: 1.0 }).collect(),
+        ];
+        for q in &queries {
+            for k in [1, 10, 100, 1000] {
+                let ex = idx.search_exhaustive(q, k, &mut QueryStats::default());
+                for (name, got) in [
+                    ("maxscore", idx.search_maxscore(q, k, &mut QueryStats::default())),
+                    ("bmw", idx.search_bmw(q, k, &mut QueryStats::default())),
+                ] {
+                    assert_eq!(got.len(), ex.len(), "{name} k={k}");
+                    for (g, e) in got.iter().zip(&ex) {
+                        assert!((g.1 - e.1).abs() <= 1e-4 * e.1.max(1.0), "{name} k={k}: {g:?} vs {e:?}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

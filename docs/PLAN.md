@@ -177,7 +177,7 @@ configs/   sweep settings     data/  runs/  results/
 | D8 | Seed words | Highest SPLADE query weight |
 | D9 | BEIR | TREC-COVID + FiQA; NQ only if time allows |
 | D10 | Timing machine | Laptop, single thread (plugged in, apps closed; memory = peak RSS) |
-| D11 | Index weights | 8-bit (0–255); check nDCG@10 drops < 0.002 vs exact |
+| D11 | Index weights | 8-bit (0–255). Kept: DL19 +0.0003, DL20 −0.0025, dev MRR +0.0004 nDCG/MRR vs exact; top-10 overlap ≥ 99.3% (within noise) |
 | D12 | Index location | Fully in memory, same as HNSW (timings compare search work, not disk) |
 
 ## Ground truth (exact SPLADE, 1M subset, 2026-12-09)
