@@ -221,3 +221,9 @@ Build: 9 min on 8 cores, 2.9 GB peak RAM, 1.6 GB on disk (572 MB graph + 1,032 M
 - **Recall plateaus at ~0.76** even scoring 45K docs → true top-10 docs are hard to reach, not an ef problem
 - Likely cause: inner product is not a distance (a doc is not closest to itself); high-weight "hub" docs fill neighbour lists, normal docs lose incoming links → core RQ3 finding
 - Intermittent SIGBUS (exit 138) when loading the graph: 6 of ~25 runs, all soon after the build; not reproducible later (14 clean runs). Runs now retry and keep logs in runs/logs/
+
+### Fix 1: MIPS→L2 transform (Bachrach et al. 2014) — does not work for SPLADE
+- Idea: add one term √(M² − |x|²) per doc so all docs have length M; L2 nearest = highest score
+- Distance is exact (0 error on every pair), but on a 3,000-doc test the L2 graph found 29% of the true top 10 at ef=100 and 89% at ef=3000 (= every doc), vs 99% for the dot graph
+- Why: SPLADE doc lengths vary (median 7.5, max 14.2), so the extra term holds **72%** of the median doc's squared length (59% at p10). Doc–doc distances mostly compare lengths, so the graph links docs by length, not content
+- Not built at 1M (would be worse). Code kept (`--dist l2`) as a documented negative result for RQ3

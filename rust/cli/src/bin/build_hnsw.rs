@@ -1,14 +1,15 @@
 //! Build an HNSW graph over SPLADE doc vectors (hnsw_rs, all CPU threads) and save it.
 //!
-//! build_hnsw --docs data/docs_1m.csr --m 16 --efc 100 \
+//! build_hnsw --docs data/docs_1m.csr --dist l2 --m 16 --efc 100 \
 //!            --queries data/queries_dl19.csr,data/queries_dl20.csr,data/queries_dev.csr \
 //!            --dir index --name hnsw_m16_efc100
 //!
-//! --queries is only used to set C above every query score (see SparseDot::for_data).
+//! --dist dot|l2 (default l2: MIPS->L2 transform, see rust/graph).
+//! --queries is only used in dot mode, to set C above every query score.
 
 use hgs_cli::{args, need};
 use hgs_core::Csr;
-use hgs_graph::{build, save, Params, SparseDot};
+use hgs_graph::{augment_docs, build, save, Kind, Params, SparseDist};
 use std::path::Path;
 use std::time::Instant;
 
@@ -20,10 +21,20 @@ fn main() -> anyhow::Result<()> {
         m: need(&a, "m").parse()?,
         ef_construction: need(&a, "efc").parse()?,
     };
-    let dist = SparseDot::for_data(&docs, &queries.iter().collect::<Vec<_>>());
-    let c = dist.c;
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
-    eprintln!("building {p:?} on {} docs, C = {c:.1}, {threads} threads", docs.nrow());
+    let mode = a.get("dist").map(|s| s.as_str()).unwrap_or("l2");
+    let (docs, dist) = match mode {
+        "dot" => {
+            let d = SparseDist::dot_for_data(&docs, &queries.iter().collect::<Vec<_>>());
+            (docs, d)
+        }
+        "l2" => {
+            let (aug, m2) = augment_docs(&docs);
+            (aug, SparseDist::new(Kind::L2 { m2 }))
+        }
+        m => anyhow::bail!("unknown --dist {m}"),
+    };
+    eprintln!("building {p:?} on {} docs, distance {:?}, {threads} threads", docs.nrow(), dist.kind);
 
     let t = Instant::now();
     let g = build(&docs, p, dist);
