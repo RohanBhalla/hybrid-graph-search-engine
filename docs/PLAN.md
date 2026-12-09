@@ -300,3 +300,31 @@ Rerank = same seeds re-scored with the full query, no graph (two-step baseline, 
 - No method differs significantly from exact on nDCG@10 (all p > 0.14; only 43 / 54 queries)
 - DL queries are easier than dev: hybrid reaches 97–99% of the exact top 10 in under 1 ms
 - Same picture as dev: hybrid ≈ adaptive LADR, both ~2× faster than two-step rerank, ~4× faster than HNSW, ~8–25× faster than MaxScore
+
+## RQ3 cost study (T5) — dev, k=10, all configs timed in one session, 2026-12-09
+Switches (apply to HNSW, hybrid, LADR, rerank): `--scorer merge|dense|compact`, `--visited hash|stamp`.
+
+**Time per score computation on the graph side (µs, seed step excluded):**
+| Run | merge + hash (baseline) | dense + hash | dense + stamp | compact + stamp |
+|---|---|---|---|---|
+| HNSW ef=160 | 1.20 | 0.55 | 0.57 | 0.53 |
+| HNSW ef=640 | 1.21 | 0.57 | 0.53 | 0.53 |
+| Hybrid t3 s100 ef10 | 1.18 | 0.57 | 0.56 | 0.64 |
+| Adaptive LADR t3 s100 c10 | 1.01 | 0.44 | 0.40 | 0.38 |
+
+**Whole query (ms) and recall@10:**
+| Run | merge + hash | dense + hash | compact + stamp |
+|---|---|---|---|
+| HNSW ef=160 | 2.99 (0.910) | 1.38 (0.910) | 1.32 (0.906) |
+| HNSW ef=640 | 9.73 (0.951) | 4.56 (0.951) | 4.27 (0.945) |
+| Hybrid t3 s100 ef10 | 0.98 (0.953) | 0.83 (0.953) | 0.86 (0.947) |
+| Hybrid t5 s100 ef20 | 1.98 (0.991) | 1.70 (0.991) | 1.78 (0.985) |
+| Adaptive LADR t3 s100 c10 | 0.96 (0.957) | 0.80 (0.957) | 0.78 (0.952) |
+| Rerank t5 s100 | 1.63 (0.947) | 1.51 (0.947) | 1.67 (0.942) |
+
+- **Biggest cost was the list merge:** query in an array halves the cost per score (1.2 → 0.55 µs) with identical results. HNSW gets 2.2× faster (ef=640: 9.7 → 4.6 ms, now 2.6× faster than MaxScore at 95%)
+- **Visited HashMap was not the bottleneck** (stamp array: within noise)
+- **Compact u16/u8 docs:** 383 MB instead of 1 GB, small speed gain for HNSW only, recall −0.5 to −0.7 points → not worth it at 1M
+- **Hybrid only gains 1.1–1.2×**: its graph part is now ~0.15–0.3 ms; the MaxScore seed step (0.45–1.5 ms) is most of the time → the seed step is the next bottleneck
+- Remaining ~0.4–0.55 µs per step: heap entries allocated per candidate (Arc), lock per neighbour list, random memory access to docs
+- ⚠️ Timings vary ~±10–20% between sessions (hybrid t5 s100 ef20: 2.40 ms earlier, 1.98 ms here). Final tables need repeated runs (plan: 5 runs, mean)
