@@ -17,12 +17,14 @@
 //!                             once (pro) or until the top c is all expanded (ada, default c = k)
 //!
 //! --seed-mode words|random   (hybrid, ladr) random = s random docs as seeds (ablation T6)
+//! --scorer merge|dense|compact  query-doc scoring for hnsw/hybrid/ladr/rerank (RQ3, default merge)
+//! --visited hash|stamp       visited/scored sets for hnsw/hybrid/ladr (RQ3, default hash)
 //! --query-terms N            keep only the N highest-weight query words (default: all)
 //! Timing covers the search call only (indexes and queries are loaded first, plus one warm-up pass).
 
 use hgs_cli::{args, need};
-use hgs_core::{dot_merge, read_ids, top_terms, write_trec, Csr, Entry, QueryStats, TopK};
-use hgs_graph::{Adjacency, LadrMode, SeedTable};
+use hgs_core::{read_ids, top_terms, write_trec, Csr, Entry, QueryStats, TopK};
+use hgs_graph::{set_fast_visited, Adjacency, LadrMode, ScoreMode, Scorer, SeedTable};
 use hgs_invidx::InvIndex;
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -59,7 +61,26 @@ fn main() -> anyhow::Result<()> {
     if let Some(adj) = &adj {
         eprintln!("[search] layer-0 adjacency: {:.1} neighbours/doc", adj.avg_degree());
     }
-    eprintln!("[search] loaded in {:.1}s", t_load.elapsed().as_secs_f64());
+    // one scorer for every graph-side method (the graph's own, or a fresh one for rerank)
+    let scorer: Option<Arc<Scorer>> = match (&graph, &docs) {
+        (Some(g), _) => Some(g.get_distance().scorer.clone()),
+        (None, Some(d)) => Some(Arc::new(Scorer::new(d.clone()))),
+        _ => None,
+    };
+    let mode = ScoreMode::parse(a.get("scorer").map(|s| s.as_str()).unwrap_or("merge"))?;
+    if let Some(sc) = &scorer {
+        let extra = sc.set_mode(mode);
+        if extra > 0 {
+            eprintln!("[search] compact docs: {:.0} MB", extra as f64 / 1e6);
+        }
+    }
+    let stamps = match a.get("visited").map(|s| s.as_str()).unwrap_or("hash") {
+        "hash" => false,
+        "stamp" => true,
+        o => anyhow::bail!("unknown --visited {o} (hash|stamp)"),
+    };
+    set_fast_visited(stamps);
+    eprintln!("[search] loaded in {:.1}s (scorer {mode:?}, visited {})", t_load.elapsed().as_secs_f64(), if stamps { "stamp" } else { "hash" });
 
     let ef = num("ef", 64);
     let n_seeds = num("seeds", 10);
@@ -107,10 +128,11 @@ fn main() -> anyhow::Result<()> {
             }
             "rerank" => {
                 let seeds = seed_step(q, st);
-                let docs = docs.as_ref().unwrap();
+                let sc = scorer.as_ref().unwrap();
+                sc.prepare(&qs[q]);
                 let mut top = TopK::new(k);
                 for &d in &seeds {
-                    top.push(d, dot_merge(&qs[q], docs.row(d as usize)));
+                    top.push(d, sc.score(d));
                 }
                 st.docs_scored += seeds.len() as u64;
                 top.into_sorted()
@@ -125,7 +147,7 @@ fn main() -> anyhow::Result<()> {
             "ladr-pro" | "ladr-ada" => {
                 let seeds = seed_step(q, st);
                 let mode = if m == "ladr-pro" { LadrMode::Proactive } else { LadrMode::Adaptive { c: depth } };
-                let (hits, scored, expanded) = hgs_graph::ladr(adj.as_ref().unwrap(), docs.as_ref().unwrap(), &qs[q], &seeds, k, mode);
+                let (hits, scored, expanded) = hgs_graph::ladr(adj.as_ref().unwrap(), scorer.as_ref().unwrap(), &qs[q], &seeds, k, mode, stamps);
                 st.docs_scored += scored;
                 st.hops += expanded;
                 hits

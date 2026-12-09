@@ -22,21 +22,162 @@
 
 use hgs_core::{dot_merge, Csr, Entry, TopK};
 use hnsw_rs::anndists::dist::distances::Distance;
+pub use hnsw_rs::prelude::set_fast_visited;
 use hnsw_rs::prelude::{AnnT, Hnsw, HnswIo, Neighbour, Point};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::{Arc, OnceLock};
 
 pub type Graph = Hnsw<'static, u32, SparseDist>;
 
 /// Node id that means "the current query" (see `search`).
 pub const QUERY_ID: u32 = u32::MAX;
 
+/// The query being scored on this thread: its terms, squared length, and (for Dense / Compact)
+/// its weights spread into an array with one slot per vocabulary term.
+struct Slot {
+    q: Vec<Entry>,
+    norm: f32,
+    dense: Vec<f32>,
+}
+
 thread_local! {
-    /// (query vector, its squared length) for the search running on this thread.
-    static QUERY: RefCell<(Vec<Entry>, f32)> = const { RefCell::new((Vec::new(), 0.0)) };
+    static QUERY: RefCell<Slot> = const { RefCell::new(Slot { q: Vec::new(), norm: 0.0, dense: Vec::new() }) };
+}
+
+/// How a query is scored against a doc (RQ3 cost study). Used by every graph-side method
+/// (HNSW distance, hybrid, LADR, rerank), so they always compare like with like.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ScoreMode {
+    /// merge two term-sorted lists (one comparison + branch per step)
+    Merge,
+    /// query spread into an array; one lookup per doc term
+    Dense,
+    /// Dense + docs stored as u16 term / u8 weight (3 bytes per term instead of 8)
+    Compact,
+}
+
+impl ScoreMode {
+    pub fn parse(s: &str) -> anyhow::Result<Self> {
+        Ok(match s {
+            "merge" => ScoreMode::Merge,
+            "dense" => ScoreMode::Dense,
+            "compact" => ScoreMode::Compact,
+            o => anyhow::bail!("unknown scorer {o} (merge|dense|compact)"),
+        })
+    }
+}
+
+/// Docs as u16 term ids + u8 weights (same 8-bit quantization as the inverted index).
+pub struct Compact {
+    indptr: Vec<u32>,
+    terms: Vec<u16>,
+    weights: Vec<u8>,
+    scale: f32,
+}
+
+impl Compact {
+    fn new(docs: &Csr) -> Self {
+        assert!(docs.ncol <= 1 << 16, "compact docs need term ids < 65536");
+        let max = docs.entries.iter().map(|e| e.weight).fold(0.0f32, f32::max);
+        Compact {
+            indptr: docs.indptr.iter().map(|&p| p as u32).collect(),
+            terms: docs.entries.iter().map(|e| e.term as u16).collect(),
+            weights: docs.entries.iter().map(|e| (e.weight / max * 255.0).round().clamp(1.0, 255.0) as u8).collect(),
+            scale: max / 255.0,
+        }
+    }
+
+    pub fn size_bytes(&self) -> usize {
+        self.indptr.len() * 4 + self.terms.len() * 2 + self.weights.len()
+    }
+}
+
+/// Scores the current query (see `prepare`) against docs, in the chosen `ScoreMode`.
+pub struct Scorer {
+    mode: AtomicU8,
+    docs: Arc<Csr>,
+    compact: OnceLock<Compact>,
+}
+
+impl Scorer {
+    pub fn new(docs: Arc<Csr>) -> Self {
+        Scorer { mode: AtomicU8::new(0), docs, compact: OnceLock::new() }
+    }
+
+    pub fn docs(&self) -> &Csr {
+        &self.docs
+    }
+
+    pub fn mode(&self) -> ScoreMode {
+        match self.mode.load(Ordering::Relaxed) {
+            0 => ScoreMode::Merge,
+            1 => ScoreMode::Dense,
+            _ => ScoreMode::Compact,
+        }
+    }
+
+    /// Switch mode. Compact builds its copy of the docs the first time (returns its size in bytes).
+    pub fn set_mode(&self, m: ScoreMode) -> usize {
+        let size = if m == ScoreMode::Compact { self.compact.get_or_init(|| Compact::new(&self.docs)).size_bytes() } else { 0 };
+        self.mode.store(m as u8, Ordering::Relaxed);
+        size
+    }
+
+    /// Make `q` this thread's current query. Returns its squared length.
+    pub fn prepare(&self, q: &[Entry]) -> f32 {
+        let dense = self.mode() != ScoreMode::Merge;
+        QUERY.with(|slot| {
+            let mut s = slot.borrow_mut();
+            let s = &mut *s;
+            if s.dense.len() < self.docs.ncol {
+                s.dense.resize(self.docs.ncol, 0.0);
+            }
+            for e in &s.q {
+                if let Some(x) = s.dense.get_mut(e.term as usize) {
+                    *x = 0.0;
+                }
+            }
+            s.q.clear();
+            s.q.extend_from_slice(q);
+            s.norm = sq_norm(q);
+            if dense {
+                for e in q {
+                    if let Some(x) = s.dense.get_mut(e.term as usize) {
+                        *x = e.weight;
+                    }
+                }
+            }
+            s.norm
+        })
+    }
+
+    pub fn query_norm(&self) -> f32 {
+        QUERY.with(|s| s.borrow().norm)
+    }
+
+    /// Current query . doc `d`.
+    #[inline]
+    pub fn score(&self, d: u32) -> f32 {
+        QUERY.with(|slot| {
+            let s = slot.borrow();
+            match self.mode() {
+                ScoreMode::Merge => dot_merge(&s.q, self.docs.row(d as usize)),
+                ScoreMode::Dense => self.docs.row(d as usize).iter().map(|e| s.dense[e.term as usize] * e.weight).sum(),
+                ScoreMode::Compact => {
+                    let c = self.compact.get().unwrap();
+                    let (a, b) = (c.indptr[d as usize] as usize, c.indptr[d as usize + 1] as usize);
+                    let mut acc = 0.0f32;
+                    for i in a..b {
+                        acc += s.dense[c.terms[i] as usize] * c.weights[i] as f32;
+                    }
+                    acc * c.scale
+                }
+            }
+        })
+    }
 }
 
 /// HNSW settings. `m` = neighbours per node on upper layers (layer 0 keeps 2*m).
@@ -77,8 +218,8 @@ impl Kind {
 pub struct SparseDist {
     pub kind: Kind,
     pub calls: AtomicU64,
-    /// Doc vectors (augmented in L2 mode).
-    docs: Arc<Csr>,
+    /// Doc vectors (augmented in L2 mode) and the query scorer.
+    pub scorer: Arc<Scorer>,
 }
 
 impl SparseDist {
@@ -97,7 +238,7 @@ impl SparseDist {
     }
 
     fn new(kind: Kind, docs: Arc<Csr>) -> Self {
-        SparseDist { kind, calls: AtomicU64::new(0), docs }
+        SparseDist { kind, calls: AtomicU64::new(0), scorer: Arc::new(Scorer::new(docs)) }
     }
 
     /// Return and reset the call counter.
@@ -106,28 +247,25 @@ impl SparseDist {
     }
 
     fn between(&self, a: u32, b: u32) -> f32 {
-        let pair = |x: &[Entry], nx: f32, y: &[Entry], ny: f32| match self.kind {
+        // doc-doc (graph build) always merges full vectors; query-doc goes through the Scorer
+        let dot = match (a == QUERY_ID, b == QUERY_ID) {
+            (false, false) => {
+                let docs = self.scorer.docs();
+                dot_merge(docs.row(a as usize), docs.row(b as usize))
+            }
+            (true, false) | (false, true) => self.scorer.score(if a == QUERY_ID { b } else { a }),
+            (true, true) => return 0.0,
+        };
+        match self.kind {
             Kind::Dot { c } => {
-                let d = c - dot_merge(x, y);
-                debug_assert!(d >= 0.0, "C = {c} is below a real score; raise C");
-                d.max(0.0)
+                debug_assert!(c - dot >= 0.0, "C = {c} is below a real score; raise C");
+                (c - dot).max(0.0)
             }
-            Kind::L2 { .. } => (nx + ny - 2.0 * dot_merge(x, y)).max(0.0),
-        };
-        let m2 = match self.kind {
-            Kind::L2 { m2 } => m2,
-            Kind::Dot { .. } => 0.0,
-        };
-        match (a == QUERY_ID, b == QUERY_ID) {
-            (false, false) => pair(self.docs.row(a as usize), m2, self.docs.row(b as usize), m2),
-            (true, false) | (false, true) => {
-                let doc = self.docs.row(if a == QUERY_ID { b } else { a } as usize);
-                QUERY.with(|q| {
-                    let q = q.borrow();
-                    pair(&q.0, q.1, doc, m2)
-                })
+            Kind::L2 { m2 } => {
+                let na = if a == QUERY_ID { self.scorer.query_norm() } else { m2 };
+                let nb = if b == QUERY_ID { self.scorer.query_norm() } else { m2 };
+                (na + nb - 2.0 * dot).max(0.0)
             }
-            (true, true) => 0.0,
         }
     }
 }
@@ -161,7 +299,7 @@ pub fn augment_docs(docs: &Csr) -> (Csr, f32) {
 
 /// Build the graph with all CPU threads (rayon). Node id = row number in the docs.
 pub fn build(p: Params, dist: SparseDist) -> Graph {
-    let n = dist.docs.nrow();
+    let n = dist.scorer.docs().nrow();
     let ids: Vec<u32> = (0..n as u32).collect();
     let g: Graph = Hnsw::new(p.m, n, 16, p.ef_construction, dist);
     let rows: Vec<(&[u32], usize)> = ids.iter().map(|i| (std::slice::from_ref(i), *i as usize)).collect();
@@ -210,13 +348,7 @@ pub struct GraphHits {
 /// Put the query in this thread's slot, run `f`, turn distances back into SPLADE scores.
 fn run_query(g: &Graph, q: &[Entry], f: impl FnOnce(&Graph) -> (Vec<Neighbour>, usize)) -> GraphHits {
     let d = g.get_distance();
-    let qn = sq_norm(q);
-    QUERY.with(|slot| {
-        let mut s = slot.borrow_mut();
-        s.0.clear();
-        s.0.extend_from_slice(q);
-        s.1 = qn;
-    });
+    let qn = d.scorer.prepare(q);
     d.take_calls();
     let (res, hops) = f(g);
     let calls = d.take_calls();
@@ -276,57 +408,143 @@ pub enum LadrMode {
     Adaptive { c: usize },
 }
 
-/// LADR-style search from seed docs. Scores with the full query (same scorer as the graph search).
-/// Returns (top k, docs scored, docs expanded).
-pub fn ladr(adj: &Adjacency, docs: &Csr, q: &[Entry], seeds: &[u32], k: usize, mode: LadrMode) -> (Vec<(u32, f32)>, u64, u64) {
-    let mut scored: HashMap<u32, f32> = HashMap::with_capacity(4096);
-    let score = |d: u32, scored: &mut HashMap<u32, f32>| {
-        scored.entry(d).or_insert_with(|| dot_merge(q, docs.row(d as usize)));
+/// Which docs LADR has scored / expanded. `Hash` = HashMap/HashSet; `Stamp` = reusable arrays
+/// indexed by doc id (same switch as the HNSW visited set).
+trait LadrStore {
+    /// Score `d` if not yet scored.
+    fn score(&mut self, d: u32, scorer: &Scorer);
+    /// Mark `d` expanded; false if it already was.
+    fn expand(&mut self, d: u32) -> bool;
+    fn scored(&self) -> Vec<(u32, f32)>;
+}
+
+struct HashStore(HashMap<u32, f32>, HashSet<u32>);
+
+impl LadrStore for HashStore {
+    fn score(&mut self, d: u32, scorer: &Scorer) {
+        self.0.entry(d).or_insert_with(|| scorer.score(d));
+    }
+    fn expand(&mut self, d: u32) -> bool {
+        self.1.insert(d)
+    }
+    fn scored(&self) -> Vec<(u32, f32)> {
+        self.0.iter().map(|(&d, &v)| (d, v)).collect()
+    }
+}
+
+#[derive(Default)]
+struct StampStore {
+    epoch: u32,
+    seen: Vec<u32>,
+    done: Vec<u32>,
+    value: Vec<f32>,
+    list: Vec<u32>,
+}
+
+impl StampStore {
+    fn reset(&mut self, n: usize) {
+        if self.seen.len() < n {
+            self.seen.resize(n, 0);
+            self.done.resize(n, 0);
+            self.value.resize(n, 0.0);
+        }
+        self.epoch = self.epoch.wrapping_add(1);
+        if self.epoch == 0 {
+            self.seen.iter_mut().for_each(|x| *x = 0);
+            self.done.iter_mut().for_each(|x| *x = 0);
+            self.epoch = 1;
+        }
+        self.list.clear();
+    }
+}
+
+impl LadrStore for StampStore {
+    fn score(&mut self, d: u32, scorer: &Scorer) {
+        let i = d as usize;
+        if self.seen[i] != self.epoch {
+            self.seen[i] = self.epoch;
+            self.value[i] = scorer.score(d);
+            self.list.push(d);
+        }
+    }
+    fn expand(&mut self, d: u32) -> bool {
+        let i = d as usize;
+        let new = self.done[i] != self.epoch;
+        self.done[i] = self.epoch;
+        new
+    }
+    fn scored(&self) -> Vec<(u32, f32)> {
+        self.list.iter().map(|&d| (d, self.value[d as usize])).collect()
+    }
+}
+
+thread_local! {
+    static LADR_STAMPS: RefCell<StampStore> = RefCell::new(StampStore::default());
+}
+
+fn ladr_with(adj: &Adjacency, scorer: &Scorer, seeds: &[u32], k: usize, mode: LadrMode, st: &mut dyn LadrStore) -> (Vec<(u32, f32)>, u64, u64) {
+    let top_of = |st: &dyn LadrStore, n: usize| {
+        let mut top = TopK::new(n);
+        for (d, v) in st.scored() {
+            top.push(d, v);
+        }
+        top.into_sorted()
     };
     for &s in seeds {
-        score(s, &mut scored);
+        st.score(s, scorer);
     }
     let mut expanded = 0u64;
     match mode {
         LadrMode::Proactive => {
             for &s in seeds {
-                for &n in &adj.0[s as usize] {
-                    score(n, &mut scored);
-                }
-                expanded += 1;
-            }
-        }
-        LadrMode::Adaptive { c } => {
-            let mut done: HashSet<u32> = HashSet::new();
-            loop {
-                let mut top = TopK::new(c);
-                for (&d, &v) in &scored {
-                    top.push(d, v);
-                }
-                let todo: Vec<u32> = top.into_sorted().into_iter().map(|h| h.0).filter(|d| !done.contains(d)).collect();
-                if todo.is_empty() {
-                    break;
-                }
-                for d in todo {
-                    done.insert(d);
+                if st.expand(s) {
                     expanded += 1;
-                    for &n in &adj.0[d as usize] {
-                        score(n, &mut scored);
+                    for &n in &adj.0[s as usize] {
+                        st.score(n, scorer);
                     }
                 }
             }
         }
+        LadrMode::Adaptive { c } => loop {
+            let todo: Vec<u32> = top_of(st, c).into_iter().map(|h| h.0).collect();
+            let mut any = false;
+            for d in todo {
+                if st.expand(d) {
+                    any = true;
+                    expanded += 1;
+                    for &n in &adj.0[d as usize] {
+                        st.score(n, scorer);
+                    }
+                }
+            }
+            if !any {
+                break;
+            }
+        },
     }
-    let mut top = TopK::new(k);
-    for (&d, &v) in &scored {
-        top.push(d, v);
+    let n_scored = st.scored().len() as u64;
+    (top_of(st, k), n_scored, expanded)
+}
+
+/// LADR-style search from seed docs, scoring with `scorer` (same scorer as the graph search).
+/// `stamps`: use the reusable stamp arrays instead of HashMap/HashSet.
+/// Returns (top k, docs scored, docs expanded).
+pub fn ladr(adj: &Adjacency, scorer: &Scorer, q: &[Entry], seeds: &[u32], k: usize, mode: LadrMode, stamps: bool) -> (Vec<(u32, f32)>, u64, u64) {
+    scorer.prepare(q);
+    if stamps {
+        LADR_STAMPS.with(|s| {
+            let mut s = s.borrow_mut();
+            s.reset(scorer.docs().nrow());
+            ladr_with(adj, scorer, seeds, k, mode, &mut *s)
+        })
+    } else {
+        ladr_with(adj, scorer, seeds, k, mode, &mut HashStore(HashMap::with_capacity(4096), HashSet::new()))
     }
-    (top.into_sorted(), scored.len() as u64, expanded)
 }
 
 impl Clone for SparseDist {
     fn clone(&self) -> Self {
-        SparseDist::new(self.kind, self.docs.clone())
+        SparseDist { kind: self.kind, calls: AtomicU64::new(0), scorer: self.scorer.clone() }
     }
 }
 
@@ -447,8 +665,12 @@ mod tests {
             exact.sort_by(|a, b| b.1.total_cmp(&a.1));
             let top: Vec<u32> = exact[..10].iter().map(|e| e.0).collect();
             let seeds: Vec<u32> = exact[5..15].iter().map(|e| e.0).collect(); // decent but not perfect
-            let (p, np, _) = ladr(&adj, &docs, q, &seeds, 10, LadrMode::Proactive);
-            let (a, na, ea) = ladr(&adj, &docs, q, &seeds, 10, LadrMode::Adaptive { c: 10 });
+            let sc = &g.get_distance().scorer;
+            let (p, np, _) = ladr(&adj, sc, q, &seeds, 10, LadrMode::Proactive, false);
+            let (a, na, ea) = ladr(&adj, sc, q, &seeds, 10, LadrMode::Adaptive { c: 10 }, false);
+            // stamp arrays give the same answer as HashMap/HashSet
+            assert_eq!(ladr(&adj, sc, q, &seeds, 10, LadrMode::Adaptive { c: 10 }, true).0, a);
+            assert_eq!(ladr(&adj, sc, q, &seeds, 10, LadrMode::Proactive, true).0, p);
             assert!(np >= seeds.len() as u64 && na >= np && ea >= 10);
             for h in p.iter().chain(&a) {
                 assert!((h.1 - dot_merge(q, docs.row(h.0 as usize))).abs() < 1e-5);
@@ -460,12 +682,51 @@ mod tests {
         assert!(ada >= pro && pro > 100, "pro {pro} ada {ada}");
     }
 
+    /// Dense must match Merge exactly (same sums, different order => tiny float noise);
+    /// Compact is 8-bit, so close but not identical. Fast visited must not change results.
+    #[test]
+    fn score_modes_and_fast_visited_agree() {
+        let (docs, qs) = random_corpus();
+        let g = build(Params { m: 16, ef_construction: 100 }, SparseDist::dot(Arc::new(docs.clone()), &[&qs]));
+        let sc = g.get_distance().scorer.clone();
+        let table = SeedTable::new(&g);
+        for qi in 0..qs.nrow() {
+            let q = qs.row(qi);
+            sc.set_mode(ScoreMode::Merge);
+            set_fast_visited(false);
+            let base = search(&g, q, 10, 40);
+            let seeded = search_from_seeds(&g, &table, q, &[1, 2, 3], 10, 20);
+            sc.prepare(q);
+            let exact: Vec<f32> = (0..50).map(|d| sc.score(d)).collect();
+            sc.set_mode(ScoreMode::Dense);
+            sc.prepare(q);
+            for d in 0..50 {
+                assert!((sc.score(d) - exact[d as usize]).abs() < 1e-4);
+            }
+            let dense = search(&g, q, 10, 40);
+            assert_eq!(dense.hits.iter().map(|h| h.0).collect::<Vec<_>>(), base.hits.iter().map(|h| h.0).collect::<Vec<_>>());
+            set_fast_visited(true);
+            let fast = search(&g, q, 10, 40);
+            assert_eq!(fast.hits.iter().map(|h| h.0).collect::<Vec<_>>(), dense.hits.iter().map(|h| h.0).collect::<Vec<_>>());
+            assert_eq!(fast.calls, dense.calls);
+            let fast_seeded = search_from_seeds(&g, &table, q, &[1, 2, 3], 10, 20);
+            assert_eq!(fast_seeded.hits.iter().map(|h| h.0).collect::<Vec<_>>(), seeded.hits.iter().map(|h| h.0).collect::<Vec<_>>());
+            sc.set_mode(ScoreMode::Compact);
+            sc.prepare(q);
+            for d in 0..50 {
+                assert!((sc.score(d) - exact[d as usize]).abs() < 0.02 * exact[d as usize].max(1.0));
+            }
+        }
+        set_fast_visited(false);
+        sc.set_mode(ScoreMode::Merge);
+    }
+
     #[test]
     fn c_bounds_every_score() {
         let docs = Arc::new(csr(&[&[(1, 3.0), (2, 4.0)], &[(1, 1.0)], &[(2, 2.0), (5, 2.0)]]));
         let qs = csr(&[&[(1, 2.0), (2, 9.0)]]);
         let d = SparseDist::dot(docs.clone(), &[&qs]);
-        QUERY.with(|s| *s.borrow_mut() = (qs.row(0).to_vec(), 0.0));
+        d.scorer.prepare(qs.row(0));
         for i in 0..3u32 {
             for j in 0..3u32 {
                 assert!(d.eval(&[i], &[j]) > 0.0);

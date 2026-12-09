@@ -21,6 +21,47 @@ use std::any::type_name;
 use hashbrown::HashMap;
 #[allow(unused)]
 use std::collections::HashSet;
+
+/// [local change] Visited-set switch for the layer-0 search (RQ3 cost study).
+/// false: upstream HashMap<PointId, Arc<Point>>; true: reusable epoch-stamp array indexed by origin id.
+pub static FAST_VISITED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_fast_visited(on: bool) {
+    FAST_VISITED.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Epoch stamps: stamp[id] == epoch means "visited in this search". No clearing between searches.
+struct Stamps {
+    stamp: Vec<u32>,
+    epoch: u32,
+}
+
+impl Stamps {
+    fn next_epoch(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        if self.epoch == 0 {
+            self.stamp.iter_mut().for_each(|x| *x = 0);
+            self.epoch = 1;
+        }
+    }
+
+    #[inline]
+    fn first_visit(&mut self, id: usize) -> bool {
+        if id >= self.stamp.len() {
+            self.stamp.resize((id + 1).max(self.stamp.len() * 2), 0);
+        }
+        if self.stamp[id] == self.epoch {
+            false
+        } else {
+            self.stamp[id] = self.epoch;
+            true
+        }
+    }
+}
+
+thread_local! {
+    static VISITED: std::cell::RefCell<Stamps> = const { std::cell::RefCell::new(Stamps { stamp: Vec::new(), epoch: 0 }) };
+}
 use std::collections::binary_heap::BinaryHeap;
 
 use log::trace;
@@ -1070,15 +1111,40 @@ impl<'b, T: Clone + Send + Sync, D: Distance<T> + Send + Sync> Hnsw<'b, T, D> {
         ef: usize,
         layer: u8,
     ) -> (BinaryHeap<Arc<PointWithOrder<'b, T>>>, usize) {
+        if FAST_VISITED.load(std::sync::atomic::Ordering::Relaxed) {
+            return VISITED.with(|v| {
+                let mut v = v.borrow_mut();
+                v.next_epoch();
+                self.search_layer_multi_with(point, entries, ef, layer, |p| v.first_visit(p.origin_id))
+            });
+        }
+        let mut visited_point_id = HashMap::<PointId, Arc<Point<T>>>::new();
+        self.search_layer_multi_with(point, entries, ef, layer, |p| {
+            if visited_point_id.contains_key(&p.p_id) {
+                false
+            } else {
+                visited_point_id.insert(p.p_id, Arc::clone(p));
+                true
+            }
+        })
+    }
+
+    /// The layer-0 loop; `first_visit(p)` marks p visited and says whether it was new.
+    fn search_layer_multi_with(
+        &self,
+        point: &[T],
+        entries: &[Arc<Point<'b, T>>],
+        ef: usize,
+        layer: u8,
+        mut first_visit: impl FnMut(&Arc<Point<'b, T>>) -> bool,
+    ) -> (BinaryHeap<Arc<PointWithOrder<'b, T>>>, usize) {
         let skiplist_size = ef.max(2);
         let mut return_points = BinaryHeap::<Arc<PointWithOrder<T>>>::with_capacity(skiplist_size);
         let mut candidate_points = BinaryHeap::<Arc<PointWithOrder<T>>>::with_capacity(skiplist_size);
-        let mut visited_point_id = HashMap::<PointId, Arc<Point<T>>>::new();
         for ep in entries {
-            if ep.p_id.1 < 0 || visited_point_id.contains_key(&ep.p_id) {
+            if ep.p_id.1 < 0 || !first_visit(ep) {
                 continue;
             }
-            visited_point_id.insert(ep.p_id, Arc::clone(ep));
             let d = self.dist_f.eval(point, ep.data.get_v());
             candidate_points.push(Arc::new(PointWithOrder::new(ep, -d)));
             return_points.push(Arc::new(PointWithOrder::new(ep, d)));
@@ -1095,10 +1161,9 @@ impl<'b, T: Clone + Send + Sync, D: Distance<T> + Send + Sync> Hnsw<'b, T, D> {
             hops += 1;
             let neighbours_c_l = &c.point_ref.neighbours.read()[layer as usize];
             for e in neighbours_c_l {
-                if visited_point_id.contains_key(&e.point_ref.p_id) {
+                if !first_visit(&e.point_ref) {
                     continue;
                 }
-                visited_point_id.insert(e.point_ref.p_id, Arc::clone(&e.point_ref));
                 let f_dist_to_p = return_points.peek().unwrap().dist_to_ref;
                 let e_dist_to_p = self.dist_f.eval(point, e.point_ref.data.get_v());
                 if e_dist_to_p < f_dist_to_p || return_points.len() < ef {
