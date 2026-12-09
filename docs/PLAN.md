@@ -207,7 +207,7 @@ configs/   sweep settings     data/  runs/  results/
 - **Targets for HNSW / hybrid:** 95% recall@10 → beat ~12 ms; 90% → beat ~6–7 ms
 - Top 5 words alone find 65% of exact top 10 in 1 ms → promising seeds for the hybrid
 
-## HNSW first results (M=16, efC=100, dev k=10, 2026-12-09)
+## HNSW first results (M=16, efC=100, dev k=10, 2026-12-09) — ⚠️ INVALID, see bug below
 Build: 9 min on 8 cores, 2.9 GB peak RAM, 1.6 GB on disk (572 MB graph + 1,032 MB vector copy).
 
 | efSearch | ms/query | Docs scored | Recall@10 vs exact | MRR@10 |
@@ -227,3 +227,11 @@ Build: 9 min on 8 cores, 2.9 GB peak RAM, 1.6 GB on disk (572 MB graph + 1,032 M
 - Distance is exact (0 error on every pair), but on a 3,000-doc test the L2 graph found 29% of the true top 10 at ef=100 and 89% at ef=3000 (= every doc), vs 99% for the dot graph
 - Why: SPLADE doc lengths vary (median 7.5, max 14.2), so the extra term holds **72%** of the median doc's squared length (59% at p10). Doc–doc distances mostly compare lengths, so the graph links docs by length, not content
 - Not built at 1M (would be worse). Code kept (`--dist l2`) as a documented negative result for RQ3
+
+### ⚠️ Bug: hnsw_rs corrupts sparse vectors on reload (found 2026-12-09)
+- hnsw_rs reloads every saved vector at one fixed length (the first vector's). Built for dense vectors.
+  Long sparse vectors get cut; short ones read past their buffer → wrong scores + the random SIGBUS crashes
+- So the first 1M sweep searched corrupted vectors: **the 0.76 plateau and the "hub" explanation are not valid**
+- Fix: graph nodes store only the doc id; the distance looks the vector up in our own docs_1m.csr.
+  Reload is now exact (tested), and the graph no longer stores a second 1 GB copy of the vectors
+- Rebuilding the 1M graph and re-running the sweep

@@ -1,15 +1,16 @@
 //! Build an HNSW graph over SPLADE doc vectors (hnsw_rs, all CPU threads) and save it.
 //!
-//! build_hnsw --docs data/docs_1m.csr --dist l2 --m 16 --efc 100 \
+//! build_hnsw --docs data/docs_1m.csr --dist dot --m 16 --efc 100 \
 //!            --queries data/queries_dl19.csr,data/queries_dl20.csr,data/queries_dev.csr \
 //!            --dir index --name hnsw_m16_efc100
 //!
-//! --dist dot|l2 (default l2: MIPS->L2 transform, see rust/graph).
+//! --dist dot|l2 (default dot; l2 = MIPS->L2 transform, does not work for SPLADE, see rust/graph).
 //! --queries is only used in dot mode, to set C above every query score.
 
 use hgs_cli::{args, need};
 use hgs_core::Csr;
-use hgs_graph::{augment_docs, build, save, Kind, Params, SparseDist};
+use hgs_graph::{build, save, Params, SparseDist};
+use std::sync::Arc;
 use std::path::Path;
 use std::time::Instant;
 
@@ -22,22 +23,17 @@ fn main() -> anyhow::Result<()> {
         ef_construction: need(&a, "efc").parse()?,
     };
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
-    let mode = a.get("dist").map(|s| s.as_str()).unwrap_or("l2");
-    let (docs, dist) = match mode {
-        "dot" => {
-            let d = SparseDist::dot_for_data(&docs, &queries.iter().collect::<Vec<_>>());
-            (docs, d)
-        }
-        "l2" => {
-            let (aug, m2) = augment_docs(&docs);
-            (aug, SparseDist::new(Kind::L2 { m2 }))
-        }
+    let mode = a.get("dist").map(|s| s.as_str()).unwrap_or("dot");
+    let n = docs.nrow();
+    let dist = match mode {
+        "dot" => SparseDist::dot(Arc::new(docs), &queries.iter().collect::<Vec<_>>()),
+        "l2" => SparseDist::l2(&docs),
         m => anyhow::bail!("unknown --dist {m}"),
     };
-    eprintln!("building {p:?} on {} docs, distance {:?}, {threads} threads", docs.nrow(), dist.kind);
+    eprintln!("building {p:?} on {n} docs, distance {:?}, {threads} threads", dist.kind);
 
     let t = Instant::now();
-    let g = build(&docs, p, dist);
+    let g = build(p, dist);
     let secs = t.elapsed().as_secs_f64();
     let calls = g.get_distance().take_calls();
 
@@ -47,7 +43,7 @@ fn main() -> anyhow::Result<()> {
     let size = |ext: &str| std::fs::metadata(dir.join(format!("{name}.{ext}"))).map(|m| m.len()).unwrap_or(0) as f64 / 1e6;
     println!(
         "{name}: build {secs:.0}s ({threads} threads), {:.0} score computations/doc, graph file {:.0} MB, data file {:.0} MB",
-        calls as f64 / docs.nrow() as f64,
+        calls as f64 / n as f64,
         size("hnsw.graph"),
         size("hnsw.data")
     );

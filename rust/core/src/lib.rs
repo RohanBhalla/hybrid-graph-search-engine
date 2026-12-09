@@ -15,6 +15,7 @@ pub struct Entry {
 ///
 /// File format (Big-ANN 2023 sparse track), little-endian:
 /// `nrow: i64, ncol: i64, nnz: i64, indptr: [i64; nrow+1], indices: [i32; nnz], data: [f32; nnz]`
+#[derive(Clone)]
 pub struct Csr {
     pub ncol: usize,
     pub indptr: Vec<usize>,

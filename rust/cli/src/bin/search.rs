@@ -2,8 +2,8 @@
 //!
 //! Inverted index (--index index/invidx.bin):
 //!   search --method maxscore --index index/invidx.bin ...
-//! HNSW (--graph-dir index --graph hnsw_m16_efc100 --ef 64):
-//!   search --method hnsw --graph-dir index --graph hnsw_m16_efc100 --ef 64 ...
+//! HNSW (--docs data/docs_1m.csr --graph-dir index --graph hnsw_m16_efc100 --ef 64):
+//!   search --method hnsw --docs data/docs_1m.csr --graph-dir index --graph hnsw_m16_efc100 --ef 64 ...
 //! Common: --queries q.csr --query-ids qids.txt --doc-ids doc_ids_1m.txt --k 10 --out run.trec --stats run.jsonl
 //!
 //! Methods: daat (exhaustive), maxscore, bmw, hnsw. Coming: hybrid, ladr.
@@ -32,7 +32,8 @@ fn main() -> anyhow::Result<()> {
     let uses_index = matches!(method.as_str(), "daat" | "maxscore" | "bmw");
     let idx = if uses_index { Some(InvIndex::load(need(&a, "index"))?) } else { None };
     let graph = if method == "hnsw" {
-        Some(hgs_graph::load(Path::new(need(&a, "graph-dir")), need(&a, "graph"))?)
+        let docs = Csr::load(need(&a, "docs"))?;
+        Some(hgs_graph::load(Path::new(need(&a, "graph-dir")), need(&a, "graph"), &docs)?)
     } else {
         None
     };
