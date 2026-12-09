@@ -189,3 +189,20 @@ configs/   sweep settings     data/  runs/  results/
 
 - Dev MRR@10 is far above full-collection numbers (~0.38) because the subset is built around judged passages (few distractors). Report this.
 - `C` for hnsw_rs = 205 (max doc norm 14.2, max query norm 7.3); highest real query score is 33.1.
+
+## Inverted index baselines (dev, 1000 queries, laptop, 1 thread, 2026-12-09)
+| Method | k | ms/query | p99 ms | Docs scored | Recall@10 vs exact | MRR@10 |
+|---|---|---|---|---|---|---|
+| Exhaustive DAAT | 10 | 49.2 | 102 | 748K | 0.993 | 0.676 |
+| **MaxScore** | 10 | **19.6** | 61 | 365K | 0.993 | 0.676 |
+| BMW | 10 | 315 | 1334 | 8K | 0.993 | 0.676 |
+| MaxScore, top 30 words | 10 | 11.9 | 23 | 293K | 0.964 | 0.677 |
+| MaxScore, top 20 words | 10 | 7.7 | 15 | 229K | 0.927 | 0.674 |
+| MaxScore, top 10 words | 10 | 2.9 | 7 | 122K | 0.820 | 0.666 |
+| MaxScore, top 5 words | 10 | 1.0 | 3 | 57K | 0.654 | 0.633 |
+| Exhaustive / MaxScore / BMW | 1000 | 49.8 / 34.1 / 605 | | | | |
+
+- Recall 0.993 (not 1.0) for the full methods = 8-bit weights; MaxScore and BMW match exhaustive exactly
+- BMW is slow on SPLADE (~50-word queries): matches Mackenzie, Trotman & Lin 2021 ("Wacky Weights")
+- **Targets for HNSW / hybrid:** 95% recall@10 → beat ~12 ms; 90% → beat ~6–7 ms
+- Top 5 words alone find 65% of exact top 10 in 1 ms → promising seeds for the hybrid
