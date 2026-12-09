@@ -283,3 +283,20 @@ Rerank = same seeds re-scored with the full query, no graph (two-step baseline, 
 - The big win is **seeding from the inverted index**; *how* the graph is walked afterwards matters little (HNSW walk ≈ adaptive LADR; LADR slightly faster at 99%)
 - Proactive LADR (one expansion round) is clearly worse
 - ⚠️ Weakens the novelty claim "seeds feed an HNSW walk instead of LADR's expansion" — report it honestly. What stays new: one SPLADE model for seeds and graph (LADR used BM25 + dense), sparse-graph cost study (RQ3), head-to-head on one engine
+
+## TREC DL 2019 / 2020 (k=10, nDCG@10, paired t-test vs exact) — 2026-12-09
+| Method | DL19 nDCG@10 | DL19 R@10 | DL19 ms | DL20 nDCG@10 | DL20 R@10 | DL20 ms |
+|---|---|---|---|---|---|---|
+| Exact | 0.749 | 1.000 | — | 0.730 | 1.000 | — |
+| MaxScore (all words) | 0.749 | 1.000 | 15.5 | 0.727 | 0.994 | 17.4 |
+| MaxScore top 20 words | 0.755 | 0.940 | 5.7 | 0.726 | 0.937 | 6.5 |
+| HNSW ef=160 | 0.727 | 0.977 | 2.5 | 0.731 | 0.980 | 2.8 |
+| **Hybrid t3 s10 ef20** | 0.749 | 0.991 | **0.64** | 0.733 | 0.974 | **0.68** |
+| Hybrid t3 s100 ef10 | 0.750 | 0.993 | 0.79 | 0.728 | 0.993 | 0.94 |
+| Rerank t5 s100 | 0.748 | 0.998 | 1.48 | 0.727 | 0.993 | 1.63 |
+| Adaptive LADR t3 s100 c10 | 0.750 | 0.993 | 0.80 | 0.730 | 0.994 | 0.93 |
+| Hybrid, random seeds | 0.727 | 0.977 | 2.75 | 0.731 | 0.980 | 2.63 |
+
+- No method differs significantly from exact on nDCG@10 (all p > 0.14; only 43 / 54 queries)
+- DL queries are easier than dev: hybrid reaches 97–99% of the exact top 10 in under 1 ms
+- Same picture as dev: hybrid ≈ adaptive LADR, both ~2× faster than two-step rerank, ~4× faster than HNSW, ~8–25× faster than MaxScore
