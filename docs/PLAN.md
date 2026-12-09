@@ -269,3 +269,17 @@ Rerank = same seeds re-scored with the full query, no graph (two-step baseline, 
 - Seed step is most of the hybrid's time (0.45 of 0.98 ms at the 95% point); graph needs only 10–20 hops vs 170–650 for plain HNSW
 - Speedups: ~10× vs HNSW and MaxScore at 95%; 1.8–3.2× vs the two-step rerank baseline
 - Still to check: DL19/DL20 (nDCG@10), seeding ablation (random seeds), LADR-style variant, Seismic
+
+## Seeding ablation (T6) and LADR-style variant (T4) — dev, k=10, 2026-12-09
+**T6: random seeds ≈ plain HNSW** (hybrid with s random docs: 0.906 recall at ef=160 vs 0.910 plain HNSW; 0.738 vs 0.758 at ef=20). Starting from many points does nothing by itself; the seeds must come from the strong query words.
+
+**T4: adaptive LADR on the same graph ties the HNSW walk** (HNSW layer-0 neighbour lists as the doc graph, same seeds):
+| Seeds | Proactive LADR | Adaptive LADR (c=10 / c=20) | Hybrid HNSW walk (ef=10–20) |
+|---|---|---|---|
+| t=3 s=10 | 0.63 ms, 0.734 | 0.76 ms 0.903 / 0.98 ms 0.939 | 0.86 ms, 0.928 |
+| t=3 s=100 | 2.27 ms, 0.912 | 1.04 ms 0.957 / 1.18 ms 0.971 | 0.98 ms 0.953 / 1.17 ms 0.968 |
+| t=5 s=100 | 3.00 ms, 0.978 | 1.76 ms 0.985 / 1.93 ms 0.992 | 2.40 ms, 0.991 |
+
+- The big win is **seeding from the inverted index**; *how* the graph is walked afterwards matters little (HNSW walk ≈ adaptive LADR; LADR slightly faster at 99%)
+- Proactive LADR (one expansion round) is clearly worse
+- ⚠️ Weakens the novelty claim "seeds feed an HNSW walk instead of LADR's expansion" — report it honestly. What stays new: one SPLADE model for seeds and graph (LADR used BM25 + dense), sparse-graph cost study (RQ3), head-to-head on one engine
