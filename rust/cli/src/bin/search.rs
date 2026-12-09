@@ -6,7 +6,12 @@
 //!   search --method hnsw --docs data/docs_1m.csr --graph-dir index --graph hnsw_m16_efc100 --ef 64 ...
 //! Common: --queries q.csr --query-ids qids.txt --doc-ids doc_ids_1m.txt --k 10 --out run.trec --stats run.jsonl
 //!
-//! Methods: daat (exhaustive), maxscore, bmw, hnsw. Coming: hybrid, ladr.
+//! Hybrid (needs both --index and the graph args):
+//!   search --method hybrid --seed-terms 5 --seeds 10 --ef 40 ...
+//!   = MaxScore on the query's top `seed-terms` words for the top `seeds` docs, then the HNSW
+//!     layer-0 search starts from those docs (full query scores) instead of HNSW's entry point.
+//!
+//! Methods: daat (exhaustive), maxscore, bmw, hnsw, hybrid. Coming: ladr.
 //! --query-terms N keeps only the N highest-weight query words (default: all).
 //! Timing covers the search call only (index and queries are loaded first, plus one warm-up pass).
 
@@ -29,9 +34,10 @@ fn main() -> anyhow::Result<()> {
     let qs: Vec<Vec<Entry>> = (0..queries.nrow()).map(|q| top_terms(queries.row(q), qt)).collect();
 
     let t_load = Instant::now();
-    let uses_index = matches!(method.as_str(), "daat" | "maxscore" | "bmw");
+    let uses_index = matches!(method.as_str(), "daat" | "maxscore" | "bmw" | "hybrid");
+    let uses_graph = matches!(method.as_str(), "hnsw" | "hybrid");
     let idx = if uses_index { Some(InvIndex::load(need(&a, "index"))?) } else { None };
-    let graph = if method == "hnsw" {
+    let graph = if uses_graph {
         let docs = Csr::load(need(&a, "docs"))?;
         Some(hgs_graph::load(Path::new(need(&a, "graph-dir")), need(&a, "graph"), &docs)?)
     } else {
@@ -39,6 +45,10 @@ fn main() -> anyhow::Result<()> {
     };
     eprintln!("[search] index loaded in {:.1}s", t_load.elapsed().as_secs_f64());
     let ef: usize = a.get("ef").and_then(|s| s.parse().ok()).unwrap_or(64);
+    let seed_terms: usize = a.get("seed-terms").and_then(|s| s.parse().ok()).unwrap_or(5);
+    let n_seeds: usize = a.get("seeds").and_then(|s| s.parse().ok()).unwrap_or(10);
+    let table = graph.as_ref().filter(|_| method == "hybrid").map(hgs_graph::SeedTable::new);
+    let seed_qs: Vec<Vec<Entry>> = qs.iter().map(|q| top_terms(q, seed_terms)).collect();
 
     let run = |q: usize, st: &mut QueryStats| -> Vec<(u32, f32)> {
         match method.as_str() {
@@ -46,9 +56,22 @@ fn main() -> anyhow::Result<()> {
             "maxscore" => idx.as_ref().unwrap().search_maxscore(&qs[q], k, st),
             "bmw" => idx.as_ref().unwrap().search_bmw(&qs[q], k, st),
             "hnsw" => {
-                let (hits, calls) = hgs_graph::search(graph.as_ref().unwrap(), &qs[q], k, ef);
-                st.docs_scored += calls;
-                hits
+                let r = hgs_graph::search(graph.as_ref().unwrap(), &qs[q], k, ef);
+                st.docs_scored += r.calls;
+                st.hops += r.hops;
+                r.hits
+            }
+            "hybrid" => {
+                let t = Instant::now();
+                let mut seed_st = QueryStats::default();
+                let seeds: Vec<u32> = idx.as_ref().unwrap().search_maxscore(&seed_qs[q], n_seeds, &mut seed_st).iter().map(|h| h.0).collect();
+                st.seed_micros = t.elapsed().as_micros() as u64;
+                st.seed_docs = seed_st.docs_scored;
+                st.postings_read += seed_st.postings_read;
+                let r = hgs_graph::search_from_seeds(graph.as_ref().unwrap(), table.as_ref().unwrap(), &qs[q], &seeds, k, ef);
+                st.docs_scored += seed_st.docs_scored + r.calls;
+                st.hops += r.hops;
+                r.hits
             }
             m => {
                 eprintln!("unknown method {m}");

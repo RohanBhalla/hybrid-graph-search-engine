@@ -222,13 +222,16 @@ pub struct QueryStats {
     pub docs_scored: u64,
     pub postings_read: u64,
     pub hops: u64,
+    /// Hybrid only: time and docs scored in the seed step (already included in micros / docs_scored).
+    pub seed_micros: u64,
+    pub seed_docs: u64,
 }
 
 impl QueryStats {
     pub fn to_json(&self, qid: &str) -> String {
         format!(
-            "{{\"qid\":\"{}\",\"us\":{},\"docs_scored\":{},\"postings\":{},\"hops\":{}}}",
-            qid, self.micros, self.docs_scored, self.postings_read, self.hops
+            "{{\"qid\":\"{}\",\"us\":{},\"docs_scored\":{},\"postings\":{},\"hops\":{},\"seed_us\":{},\"seed_docs\":{}}}",
+            qid, self.micros, self.docs_scored, self.postings_read, self.hops, self.seed_micros, self.seed_docs
         )
     }
 }

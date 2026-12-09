@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["rust/core", "rust/invidx", "rust/graph", "rust/cli"]
+exclude = ["rust/vendor/hnsw_rs"]
 
 [workspace.package]
 edition = "2021"

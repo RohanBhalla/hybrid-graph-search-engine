@@ -5,6 +5,6 @@ edition.workspace = true
 
 [dependencies]
 hgs-core = { path = "../core" }
-# TODO: switch to a local copy (rust/vendor/hnsw_rs) once search_from_seeds is added
-hnsw_rs = "0.3.5"
+# local copy with seeded search, see rust/vendor/hnsw_rs/VENDORED.md
+hnsw_rs = { path = "../vendor/hnsw_rs" }
 anyhow = "1"

@@ -45,7 +45,8 @@ target/release/search --method daat --index index/invidx.bin --queries data/quer
 ```
 rust/core     sparse vectors, CSR files, dot products
 rust/invidx   inverted index, MaxScore, BMW, seeding
-rust/graph    hnsw_rs wrapper with a sparse distance, seeded search, LADR-style
+rust/graph    hnsw_rs wrapper (doc-id nodes + sparse distance), seeded search
+rust/vendor   hnsw_rs 0.3.5 with multi-entry layer-0 search and hop counts
 rust/cli      programs: exact, build_index, build_hnsw, search
 python/       prepare_data, encode, sweep, evaluate, plots
 configs/      sweep settings
@@ -69,7 +70,8 @@ pip install -r python/requirements.txt
 - [x] In-memory inverted index (8-bit weights, 128-posting blocks, block max scores) + exhaustive DAAT search
 - [x] MaxScore, Block-Max WAND (both safe: same top k as exhaustive), query word pruning (`--query-terms N`)
 - [x] HNSW build + search with hnsw_rs (`build_hnsw`, `search --method hnsw`), save/reload
-- [ ] Seeded HNSW search (local copy of hnsw_rs)
-- [ ] Hybrid and LADR-style variant
+- [x] Seeded HNSW search (vendored hnsw_rs in `rust/vendor/hnsw_rs`, see VENDORED.md)
+- [x] Hybrid: `search --method hybrid --seed-terms t --seeds s --ef N`
+- [ ] LADR-style variant
 - [ ] Seismic baseline
 - [ ] Experiments, BEIR, report
