@@ -235,3 +235,20 @@ Build: 9 min on 8 cores, 2.9 GB peak RAM, 1.6 GB on disk (572 MB graph + 1,032 M
 - Fix: graph nodes store only the doc id; the distance looks the vector up in our own docs_1m.csr.
   Reload is now exact (tested), and the graph no longer stores a second 1 GB copy of the vectors
 - Rebuilding the 1M graph and re-running the sweep
+
+## HNSW results after the fix (M=16, efC=100, dot, dev k=10, 2026-12-09)
+Build: 9.7 min on 8 cores, 2.9 GB peak RAM. On disk: 573 MB graph + 24 MB ids (was 1.6 GB). Search RSS ~3.5–4.3 GB.
+
+| Method | ms/query | p99 ms | Docs scored | Recall@10 vs exact | MRR@10 |
+|---|---|---|---|---|---|
+| HNSW ef=10 | 0.47 | 1.0 | 399 | 0.655 | 0.430 |
+| HNSW ef=40 | 1.07 | 2.3 | 892 | 0.830 | 0.564 |
+| HNSW ef=80 | 1.85 | 4.1 | 1,453 | 0.875 | 0.595 |
+| HNSW ef=160 | 2.81 | 5.3 | 2,502 | 0.910 | 0.625 |
+| HNSW ef=320 | 5.43 | 9.8 | 4,457 | 0.934 | 0.643 |
+| HNSW ef=640 | 9.22 | 16.2 | 8,074 | 0.951 | 0.651 |
+| MaxScore top 20 words | 7.67 | 14.8 | 229K | 0.927 | 0.674 |
+| MaxScore top 30 words | 11.91 | 22.7 | 293K | 0.964 | 0.677 |
+
+**RQ1 so far:** at 90% recall HNSW is ~2.5× faster than MaxScore (2.8 ms vs ~6.5 ms); at 95% they are about even (9.2 ms vs ~10 ms). HNSW scores 30–100× fewer docs, but each graph step costs more.
+**Note:** at the same recall HNSW has lower MRR@10 (0.625 vs 0.674): HNSW tends to miss the very top docs, while pruned MaxScore misses lower-ranked ones. Worth a closer look for the hybrid (seeds should catch the top docs).
