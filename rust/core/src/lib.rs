@@ -153,6 +153,55 @@ impl DenseQuery {
     }
 }
 
+/// Keeps the k highest-scoring docs seen so far (min-heap on score).
+pub struct TopK {
+    k: usize,
+    heap: std::collections::BinaryHeap<std::cmp::Reverse<(OrdF32, u32)>>,
+}
+
+#[derive(PartialEq, PartialOrd, Clone, Copy)]
+struct OrdF32(f32);
+impl Eq for OrdF32 {}
+impl Ord for OrdF32 {
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        self.0.total_cmp(&o.0)
+    }
+}
+
+impl TopK {
+    pub fn new(k: usize) -> Self {
+        TopK { k, heap: std::collections::BinaryHeap::with_capacity(k + 1) }
+    }
+
+    /// Score a doc must beat to get in (0 until the heap is full).
+    #[inline]
+    pub fn threshold(&self) -> f32 {
+        if self.heap.len() < self.k { 0.0 } else { self.heap.peek().unwrap().0 .0 .0 }
+    }
+
+    /// Returns true if the doc was kept.
+    #[inline]
+    pub fn push(&mut self, doc: u32, score: f32) -> bool {
+        if self.heap.len() < self.k {
+            self.heap.push(std::cmp::Reverse((OrdF32(score), doc)));
+            true
+        } else if score > self.threshold() {
+            self.heap.pop();
+            self.heap.push(std::cmp::Reverse((OrdF32(score), doc)));
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Best first.
+    pub fn into_sorted(self) -> Vec<(u32, f32)> {
+        let mut v: Vec<(u32, f32)> = self.heap.into_iter().map(|std::cmp::Reverse((s, d))| (d, s.0)).collect();
+        v.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        v
+    }
+}
+
 /// Per-query counters, written as one JSON line per query.
 #[derive(Default, Clone, Debug)]
 pub struct QueryStats {

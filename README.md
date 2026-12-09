@@ -32,6 +32,15 @@ Rust does everything that gets timed. Python does data prep, evaluation and plot
 
 Sanity check: exact SPLADE on DL19 gives nDCG@10 0.749, MRR@10 0.911, Recall@1000 0.940.
 
+## Inverted index
+```bash
+target/release/build_index --docs data/docs_1m.csr --out index/invidx.bin
+target/release/search --method daat --index index/invidx.bin --queries data/queries_dl19.csr \
+  --query-ids data/qids_dl19.txt --doc-ids data/doc_ids_1m.txt --k 1000 \
+  --out runs/daat_dl19.trec --stats runs/daat_dl19.stats.jsonl
+```
+289 MB, built in under 3 s. Exhaustive search: ~49 ms/query, scores ~74% of all docs per query (SPLADE's long lists).
+
 ## Layout
 ```
 rust/core     sparse vectors, CSR files, dot products
@@ -57,7 +66,8 @@ pip install -r python/requirements.txt
 - [x] Exact brute-force search (`exact`)
 - [x] hnsw_rs sparse distance (`C − dot`) with a call counter
 - [x] Data prep: 1M subset (`python/prepare_data.py`), query vectors from Big-ANN
-- [ ] Inverted index (MaxScore, BMW)
+- [x] In-memory inverted index (8-bit weights, 128-posting blocks, block max scores) + exhaustive DAAT search
+- [ ] MaxScore, Block-Max WAND, query word pruning
 - [ ] HNSW build + search, seeded search
 - [ ] Hybrid and LADR-style variant
 - [ ] Seismic baseline
