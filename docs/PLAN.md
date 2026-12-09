@@ -177,3 +177,15 @@ configs/   sweep settings     data/  runs/  results/
 | D8 | Seed words | Highest SPLADE query weight |
 | D9 | BEIR | TREC-COVID + FiQA; NQ only if time allows |
 | D10 | Timing machine | Laptop, single thread (plugged in, apps closed; memory = peak RSS) |
+| D11 | Index weights | 8-bit (0–255); check nDCG@10 drops < 0.002 vs exact |
+| D12 | Index location | Fully in memory, same as HNSW (timings compare search work, not disk) |
+
+## Ground truth (exact SPLADE, 1M subset, 2026-12-09)
+| Set | Queries | nDCG@10 | MRR@10 | Recall@1000 | Time |
+|---|---|---|---|---|---|
+| DL19 | 43 | 0.749 | 0.911 | 0.940 | 5.7 s |
+| DL20 | 54 | 0.730 | 0.844 | 0.946 | 5.7 s |
+| dev | 1000 | — | 0.675 | 0.992 | 98 s |
+
+- Dev MRR@10 is far above full-collection numbers (~0.38) because the subset is built around judged passages (few distractors). Report this.
+- `C` for hnsw_rs = 205 (max doc norm 14.2, max query norm 7.3); highest real query score is 33.1.

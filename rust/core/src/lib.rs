@@ -31,30 +31,37 @@ impl Csr {
         &self.entries[self.indptr[i]..self.indptr[i + 1]]
     }
 
+    /// Reads straight into the final `entries` layout (term ids first, then weights filled in),
+    /// so peak memory is about the size of the file, not twice it.
     pub fn load(path: impl AsRef<Path>) -> io::Result<Self> {
-        let mut r = BufReader::new(File::open(path)?);
+        let mut r = BufReader::with_capacity(1 << 20, File::open(path)?);
         let nrow = read_i64(&mut r)? as usize;
         let ncol = read_i64(&mut r)? as usize;
         let nnz = read_i64(&mut r)? as usize;
         let mut indptr = Vec::with_capacity(nrow + 1);
-        for _ in 0..=nrow {
-            indptr.push(read_i64(&mut r)? as usize);
-        }
-        let mut terms = Vec::with_capacity(nnz);
-        for _ in 0..nnz {
-            let mut b = [0u8; 4];
-            r.read_exact(&mut b)?;
-            terms.push(i32::from_le_bytes(b) as u32);
+        read_chunks(&mut r, nrow + 1, 8, |b| indptr.push(i64::from_le_bytes(b.try_into().unwrap()) as usize))?;
+        if indptr[nrow] != nnz {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "indptr does not end at nnz"));
         }
         let mut entries = Vec::with_capacity(nnz);
-        for &term in &terms {
-            let mut b = [0u8; 4];
-            r.read_exact(&mut b)?;
-            entries.push(Entry { term, weight: f32::from_le_bytes(b) });
-        }
+        read_chunks(&mut r, nnz, 4, |b| {
+            entries.push(Entry { term: i32::from_le_bytes(b.try_into().unwrap()) as u32, weight: 0.0 })
+        })?;
+        let mut i = 0;
+        read_chunks(&mut r, nnz, 4, |b| {
+            entries[i].weight = f32::from_le_bytes(b.try_into().unwrap());
+            i += 1;
+        })?;
         let mut m = Csr { ncol, indptr, entries };
         m.sort_rows();
         Ok(m)
+    }
+
+    /// Largest L2 norm of any row. By Cauchy-Schwarz, a.b <= |a| |b|, so this bounds every score.
+    pub fn max_norm(&self) -> f32 {
+        (0..self.nrow())
+            .map(|i| self.row(i).iter().map(|e| e.weight * e.weight).sum::<f32>().sqrt())
+            .fold(0.0, f32::max)
     }
 
     pub fn save(&self, path: impl AsRef<Path>) -> io::Result<()> {
@@ -80,6 +87,20 @@ impl Csr {
             self.entries[a..b].sort_unstable_by_key(|e| e.term);
         }
     }
+}
+
+/// Read `count` fixed-size items in 4 MB blocks and hand each item's bytes to `f`.
+fn read_chunks(r: &mut impl Read, count: usize, size: usize, mut f: impl FnMut(&[u8])) -> io::Result<()> {
+    let per_block = (4 << 20) / size;
+    let mut buf = vec![0u8; per_block * size];
+    let mut left = count;
+    while left > 0 {
+        let n = left.min(per_block);
+        r.read_exact(&mut buf[..n * size])?;
+        buf[..n * size].chunks_exact(size).for_each(&mut f);
+        left -= n;
+    }
+    Ok(())
 }
 
 fn read_i64(r: &mut impl Read) -> io::Result<i64> {

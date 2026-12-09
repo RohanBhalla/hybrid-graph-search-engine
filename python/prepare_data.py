@@ -35,10 +35,7 @@ BIGANN = "https://storage.googleapis.com/ann-challenge-sparse-vectors"
 FULL_URL = f"{BIGANN}/csr/base_full.csr.gz"
 QUERY_SETS = {"dl19": "eval", "dl20": "eval", "dev": "dev"}  # qrels set -> Big-ANN query file
 NCOL = 30522  # BERT vocab size; Big-ANN docs use ids < 30109
-CHUNK = 1 << 24
-if __name__ == "__main__" and "--test-chunk" in sys.argv:  # tiny chunks to test chunk edges
-    sys.argv.remove("--test-chunk")
-    CHUNK = 7  # entries per streamed chunk (64 MB of int32)
+CHUNK = 1 << 24  # entries per streamed chunk (64 MB of int32)
 
 
 # ---------- queries ----------
@@ -116,46 +113,50 @@ def kept_positions(starts, ends, c0, c1):
     return np.arange(lens.sum()) + offs
 
 
-def copy_section(stream, out, dtype, nnz, starts, ends, label):
+def copy_section(stream, out, dtype, nnz, starts, ends, label, chunk_size=CHUNK, quiet=False):
     t0, done, kept = time.time(), 0, 0
     while done < nnz:
-        n = min(CHUNK, nnz - done)
+        n = min(chunk_size, nnz - done)
         chunk = stream.array(dtype, n)
         pos = kept_positions(starts, ends, done, done + n)
         chunk[pos].astype(dtype).tofile(out)
         kept += len(pos)
         done += n
-        mb = stream.read_bytes / 1e6
-        print(f"\r  {label}: {done / nnz:6.1%}  ({mb:,.0f} MB read, {time.time() - t0:,.0f}s)", end="", flush=True)
-    print()
+        if not quiet:
+            mb = stream.read_bytes / 1e6
+            print(f"\r  {label}: {done / nnz:6.1%}  ({mb:,.0f} MB read, {time.time() - t0:,.0f}s)", end="", flush=True)
+    if not quiet:
+        print()
     return kept
 
 
-def prepare_docs(source: str, ids: Path, out_name: str = "1m") -> None:
+def prepare_docs(source: str, ids: Path, out_name: str = "1m", out_dir: Path = OUT,
+                 chunk_size: int = CHUNK, quiet: bool = False) -> None:
     pids = np.array(sorted(int(x) for x in open(ids).read().split()), np.int64)
     assert len(np.unique(pids)) == len(pids), "duplicate ids in subset"
 
     stream = Stream(source)
     nrow, ncol, nnz = (int(x) for x in stream.array("<i8", 3))
-    print(f"source: {nrow:,} rows, {ncol:,} cols, {nnz:,} non-zeros")
+    log = (lambda *a: None) if quiet else print
+    log(f"source: {nrow:,} rows, {ncol:,} cols, {nnz:,} non-zeros")
     assert pids.max() < nrow
     indptr = stream.array("<i8", nrow + 1).astype(np.int64)
     starts, ends = indptr[pids], indptr[pids + 1]
     new_indptr = np.r_[0, np.cumsum(ends - starts)]
     sub_nnz = int(new_indptr[-1])
-    print(f"subset: {len(pids):,} rows, {sub_nnz:,} non-zeros (avg {sub_nnz / len(pids):.1f}/row), "
+    log(f"subset: {len(pids):,} rows, {sub_nnz:,} non-zeros (avg {sub_nnz / len(pids):.1f}/row), "
           f"output ~{(24 + 8 * len(new_indptr) + 8 * sub_nnz) / 1e9:.2f} GB")
 
-    tmp = OUT / f"docs_{out_name}.csr.part"
+    tmp = out_dir / f"docs_{out_name}.csr.part"
     with open(tmp, "wb") as out:
         np.array([len(pids), max(ncol, NCOL), sub_nnz], "<i8").tofile(out)
         new_indptr.astype("<i8").tofile(out)
-        k1 = copy_section(stream, out, "<i4", nnz, starts, ends, "term ids")
-        k2 = copy_section(stream, out, "<f4", nnz, starts, ends, "weights ")
+        k1 = copy_section(stream, out, "<i4", nnz, starts, ends, "term ids", chunk_size, quiet)
+        k2 = copy_section(stream, out, "<f4", nnz, starts, ends, "weights ", chunk_size, quiet)
     assert k1 == k2 == sub_nnz, (k1, k2, sub_nnz)
-    tmp.rename(OUT / f"docs_{out_name}.csr")
-    (OUT / f"doc_ids_{out_name}.txt").write_text("\n".join(map(str, pids)) + "\n")
-    print(f"wrote data/docs_{out_name}.csr and data/doc_ids_{out_name}.txt")
+    tmp.rename(out_dir / f"docs_{out_name}.csr")
+    (out_dir / f"doc_ids_{out_name}.txt").write_text("\n".join(map(str, pids)) + "\n")
+    log(f"wrote {out_dir}/docs_{out_name}.csr and doc_ids_{out_name}.txt")
 
 
 def main():
