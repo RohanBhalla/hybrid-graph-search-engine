@@ -71,7 +71,8 @@ def search(n_postings: int, name: str, query_cut: int, heap_factor: float, k: in
     import seismic
     from seismic import SeismicIndexDotVByte
 
-    idx = SeismicIndexDotVByte.load(str(index_path(n_postings)))
+    # save() appends ".index.seismic" to the path it is given; load() wants the full name
+    idx = SeismicIndexDotVByte.load(str(index_path(n_postings)) + ".index.seismic")
     q, qids = load_queries(name)
     doc_ids = [l.strip() for l in open(DATA / "doc_ids_1m.txt")]
     st = seismic.get_seismic_string()

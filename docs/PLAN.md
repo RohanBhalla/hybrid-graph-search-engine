@@ -328,3 +328,18 @@ Switches (apply to HNSW, hybrid, LADR, rerank): `--scorer merge|dense|compact`, 
 - **Hybrid only gains 1.1–1.2×**: its graph part is now ~0.15–0.3 ms; the MaxScore seed step (0.45–1.5 ms) is most of the time → the seed step is the next bottleneck
 - Remaining ~0.4–0.55 µs per step: heap entries allocated per candidate (Arc), lock per neighbour list, random memory access to docs
 - ⚠️ Timings vary ~±10–20% between sessions (hybrid t5 s100 ef20: 2.40 ms earlier, 1.98 ms here). Final tables need repeated runs (plan: 5 runs, mean)
+
+## Seismic baseline (D6) — dev, k=10, 1 thread, 2026-12-10
+Built with the authors' tuned splade-cocondenser settings (dotvbyte, centroid 0.2, energy 0.5, max_fraction 3), n_postings scaled to 1M (500 / 1000). Build 2–3 min (all threads), 0.9 / 1.3 GB on disk. Compiled with target-cpu=native (authors' recommendation); our engine is not yet.
+
+**Fastest setting reaching each recall@10 target (vs exact SPLADE):**
+| Target | MaxScore | HNSW (dense) | Hybrid (dense) | Adaptive LADR (dense) | **Seismic** |
+|---|---|---|---|---|---|
+| ≥ 0.90 | 7.67 ms | 1.38 ms | 0.66 ms | ~0.7 ms | **0.10 ms** (np500 qc6 hf1.0) |
+| ≥ 0.95 | 11.9 ms | 4.56 ms | 0.83 ms | 0.80 ms | **0.135 ms** (np1000 qc4 hf0.9) |
+| ≈ 0.99 | 19.6 ms | — | 1.70 ms | 1.67 ms | **0.44 ms** (np1000 qc10 hf0.7, R 0.990) |
+
+- **Seismic is 6–8× faster than our hybrid at 90–95%, ~4× at 99%**, at the same MRR@10 (0.675)
+- RQ2 answer, honestly: the hybrid beats plain HNSW, MaxScore and two-step rerank, but **not** a state-of-the-art approximate inverted index
+- Our hybrid's bottleneck is its MaxScore seed step (0.45–1.5 ms) — Seismic alone is faster than our seed step
+- Natural follow-ups: (a) Seismic as the seed step for the graph; (b) Seismic's built-in k-NN graph mode (nknn), i.e. the CIKM 2024 "Seismic + k-NN graph" paper — the closest related work
