@@ -179,6 +179,8 @@ configs/   sweep settings     data/  runs/  results/
 | D10 | Timing machine | Laptop, single thread (plugged in, apps closed; memory = peak RSS) |
 | D11 | Index weights | 8-bit (0–255). Kept: DL19 +0.0003, DL20 −0.0025, dev MRR +0.0004 nDCG/MRR vs exact; top-10 overlap ≥ 99.3% (within noise) |
 | D12 | Index location | Fully in memory, same as HNSW (timings compare search work, not disk) |
+| D13 | Response to Seismic | Swap MaxScore for Seismic as the hybrid's seed step; test whether the graph still adds anything (2026-12-10) |
+| D14 | CPU flags | target-cpu=native for our engine too, same as Seismic (2026-12-10) |
 
 ## Ground truth (exact SPLADE, 1M subset, 2026-12-09)
 | Set | Queries | nDCG@10 | MRR@10 | Recall@1000 | Time |

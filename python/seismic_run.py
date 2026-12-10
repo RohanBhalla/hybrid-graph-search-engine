@@ -3,6 +3,9 @@
     python python/seismic_run.py export                      # data/seismic_docs_1m.jsonl (temporary, ~1.6 GB)
     python python/seismic_run.py build --n-postings 500      # index/seismic_np500.bin
     python python/seismic_run.py search --n-postings 500 --set dev --query-cut 4 --heap-factor 0.9
+    python python/seismic_run.py seeds  --n-postings 500 --set dev --query-cut 4 --heap-factor 1.0 --seeds 10
+        -> runs/seeds/seismic_np500_qc4_hf1.0_s10_dev.tsv: qid \t microseconds \t comma-separated doc rows
+           (the hybrid's seed step, decision D13; read by `search --seed-file`)
 
 Build settings follow the authors' tuned configs for splade-cocondenser on MS MARCO
 (experiments/best_configs/msmarco-v1/splade-cocondenser, mem_budget_1.5, dotvbyte values), with
@@ -67,6 +70,36 @@ def load_queries(name: str):
     return q, qids
 
 
+def seeds(n_postings: int, name: str, query_cut: int, heap_factor: float, s: int):
+    """Top-s Seismic results per query as seeds, with each query's search time (1 thread)."""
+    import seismic
+    from seismic import SeismicIndexDotVByte
+
+    idx = SeismicIndexDotVByte.load(str(index_path(n_postings)) + ".index.seismic")
+    q, qids = load_queries(name)
+    st = seismic.get_seismic_string()
+    comps, vals = [], []
+    for i in range(q.shape[0]):
+        a, b = q.indptr[i], q.indptr[i + 1]
+        comps.append(np.array([str(t) for t in q.indices[a:b]], dtype=st))
+        vals.append(np.asarray(q.data[a:b], dtype=np.float32))
+    one = lambda i: idx.search(qids[i], comps[i], vals[i], k=s, query_cut=query_cut, heap_factor=heap_factor)
+    for i in range(len(qids)):  # warm-up
+        one(i)
+    out_dir = RUNS / "seeds"
+    out_dir.mkdir(exist_ok=True)
+    path = out_dir / f"seismic_np{n_postings}_qc{query_cut}_hf{heap_factor}_s{s}_{name}.tsv"
+    per = []
+    with open(path, "w") as f:
+        for i, qid in enumerate(qids):
+            t = time.perf_counter()
+            res = one(i)
+            us = (time.perf_counter() - t) * 1e6
+            per.append(us)
+            f.write(f"{qid}\t{us:.1f}\t{','.join(str(int(doc)) for _, _, doc in res)}\n")
+    print(f"{path.name}: mean {np.mean(per) / 1000:.3f} ms/query")
+
+
 def search(n_postings: int, name: str, query_cut: int, heap_factor: float, k: int = 10):
     import seismic
     from seismic import SeismicIndexDotVByte
@@ -109,7 +142,8 @@ def search(n_postings: int, name: str, query_cut: int, heap_factor: float, k: in
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["export", "build", "search"])
+    ap.add_argument("cmd", choices=["export", "build", "search", "seeds"])
+    ap.add_argument("--seeds", type=int, default=10)
     ap.add_argument("--n-postings", type=int, default=500)
     ap.add_argument("--set", default="dev")
     ap.add_argument("--query-cut", type=int, default=4)
@@ -119,6 +153,8 @@ def main():
         export()
     elif a.cmd == "build":
         build(a.n_postings)
+    elif a.cmd == "seeds":
+        seeds(a.n_postings, a.set, a.query_cut, a.heap_factor, a.seeds)
     else:
         search(a.n_postings, a.set, a.query_cut, a.heap_factor)
 

@@ -1,0 +1,3 @@
+# Same compiler advantages as Seismic (its authors build with target-cpu=native). Decision D14.
+[build]
+rustflags = ["-C", "target-cpu=native"]

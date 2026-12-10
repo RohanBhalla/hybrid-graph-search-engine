@@ -17,6 +17,9 @@
 //!                             once (pro) or until the top c is all expanded (ada, default c = k)
 //!
 //! --seed-mode words|random   (hybrid, ladr) random = s random docs as seeds (ablation T6)
+//! --seed-file f.tsv          (hybrid, ladr, rerank) seeds from another system, e.g. Seismic (D13):
+//!                            lines "qid \t microseconds \t row,row,...". The file's time is added
+//!                            to each query's measured time, so totals include the seed step.
 //! --scorer merge|dense|compact  query-doc scoring for hnsw/hybrid/ladr/rerank (RQ3, default merge)
 //! --visited hash|stamp       visited/scored sets for hnsw/hybrid/ladr (RQ3, default hash)
 //! --query-terms N            keep only the N highest-weight query words (default: all)
@@ -88,9 +91,27 @@ fn main() -> anyhow::Result<()> {
     let random_seeds = a.get("seed-mode").map(|s| s.as_str()) == Some("random");
     let seed_qs: Vec<Vec<Entry>> = qs.iter().map(|q| top_terms(q, num("seed-terms", 5))).collect();
     let n_docs = docs.as_ref().map(|d| d.nrow()).unwrap_or(0) as u64;
+    // external seeds: query index -> (seed time in µs, seed rows)
+    let seed_file: Option<Vec<(u64, Vec<u32>)>> = match a.get("seed-file") {
+        None => None,
+        Some(path) => {
+            let mut by_qid = std::collections::HashMap::new();
+            for line in std::fs::read_to_string(path)?.lines() {
+                let mut f = line.split('\t');
+                let (qid, us, rows) = (f.next().unwrap_or(""), f.next().unwrap_or("0"), f.next().unwrap_or(""));
+                let rows: Vec<u32> = rows.split(',').filter(|x| !x.is_empty()).map(|x| x.parse()).collect::<Result<_, _>>()?;
+                by_qid.insert(qid.to_string(), (us.parse::<f64>()? as u64, rows));
+            }
+            Some(qids.iter().map(|q| by_qid.remove(q).ok_or_else(|| anyhow::anyhow!("query {q} missing from seed file"))).collect::<anyhow::Result<_>>()?)
+        }
+    };
 
     // seed step shared by hybrid / rerank / ladr: returns seed doc rows
     let seed_step = |q: usize, st: &mut QueryStats| -> Vec<u32> {
+        if let Some(sf) = &seed_file {
+            st.seed_micros = sf[q].0;
+            return sf[q].1.clone();
+        }
         let t = Instant::now();
         let seeds = if random_seeds {
             // fixed per query, so every run sees the same seeds
@@ -173,6 +194,9 @@ fn main() -> anyhow::Result<()> {
         let t = Instant::now();
         let hits = run(q, &mut st);
         st.micros = t.elapsed().as_micros() as u64;
+        if seed_file.is_some() {
+            st.micros += st.seed_micros; // seed step ran in another process; add its measured time
+        }
         total_us += st.micros;
         let hits: Vec<(String, f32)> = hits.into_iter().map(|(d, s)| (doc_ids[d as usize].clone(), s)).collect();
         write_trec(&mut out, &qids[q], &hits, &method)?;
