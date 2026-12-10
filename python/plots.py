@@ -59,7 +59,7 @@ def main():
     ax.legend(fontsize=8)
     out_dir = RESULTS / "plots"
     out_dir.mkdir(parents=True, exist_ok=True)
-    out = out_dir / f"recall_vs_ms_{a.prefix or 'all'}_{a.set}.png"
+    out = out_dir / f"recall_vs_ms_{a.prefix.rstrip('_') or 'all'}_{a.set}.png"
     fig.tight_layout()
     fig.savefig(out, dpi=150)
     print(f"wrote {out}")

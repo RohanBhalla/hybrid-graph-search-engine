@@ -1,7 +1,9 @@
 # data and outputs (large)
 data/
 runs/
-results/
+results/*
+!results/final_*.csv
+!results/plots/
 index/
 *.csr
 *.bin

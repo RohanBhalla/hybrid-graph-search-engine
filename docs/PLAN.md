@@ -364,3 +364,19 @@ Seed step = Seismic top-s (1 thread, time measured per query and included), then
 - Adaptive LADR stays slightly ahead of the HNSW walk from the same seeds
 - Native CPU flags changed our timings little (MaxScore 19.7 ms, HNSW ef=160 1.35 ms)
 - **Story for the report:** inverted-index seeding is what makes graph search on SPLADE fast; with a strong seed step (Seismic), a graph step is a cheap way to push recall from ~97% to 99%+
+
+## ✅ Final MS MARCO results (5 interleaved repeats, native build, 1 thread, 2026-12-10)
+Full table: `results/final_msmarco.csv` · Plots: `results/plots/recall_vs_ms_final_{dev,dl19,dl20}.png`
+Repeat-to-repeat SD mostly < 5% of the mean (larger for HNSW ef=640 and one Seismic setting).
+
+**Dev (1000 queries) — fastest per recall@10 target, ms/query (mean of 5):**
+| Target | MaxScore | HNSW | MaxScore seeds + graph | Seismic alone | **Seismic seeds + graph** |
+|---|---|---|---|---|---|
+| ≥ 0.90 | 7.82 | 1.38 | 0.68 (hybrid t3 s10) | **0.110** | 0.165 (LADR) |
+| ≥ 0.95 | 11.93 | 5.53 | 0.84 (hybrid t3 s100) | **0.140** | 0.165 (LADR, 0.962) |
+| ≥ 0.98 | 19.80 | — | 1.66 (LADR) | 0.295 | **0.210** (LADR, 0.984) |
+| ≥ 0.99 | 19.80 | — | 1.66 (LADR) | 0.517 | **0.308** (LADR, 0.993) |
+
+- MRR@10 ≈ 0.675 for everything seeded; plain HNSW lower (0.56–0.65); random seeds = plain HNSW
+- DL19 / DL20: same ordering; Seismic seeds + LADR reaches 0.991 recall in 0.10 / 0.12 ms; nDCG@10 within ±0.005 of exact for all seeded methods
+- **Answers:** RQ1 HNSW beats MaxScore at equal recall (2.5–6×) but loses MRR. RQ2 the hybrid idea works: seeds are what matter; with Seismic seeds a short graph step is the fastest way to ≥98% recall (1.4–1.7× vs Seismic alone). RQ3 list-merge scoring was the main per-step cost (fix: 2.2×); MIPS→L2 fails; hnsw_rs reload bug. RQ4 BEIR next
