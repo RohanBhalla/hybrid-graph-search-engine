@@ -3,7 +3,7 @@ scipy
 ir_measures
 matplotlib
 pandas
-# encoding (queries, BEIR passages)
+# encoding (BEIR collections; MS MARCO vectors come from Big-ANN)
 torch
 transformers
 # baseline

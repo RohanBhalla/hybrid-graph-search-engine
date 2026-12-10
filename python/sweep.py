@@ -23,6 +23,9 @@ import sys
 import tomllib
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from paths import files  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent.parent
 BIN = ROOT / "target" / "release" / "search"
 PY = sys.executable
@@ -37,7 +40,8 @@ def run(cmd: list[str], log: Path):
 
 
 def set_args(qset: str) -> list[str]:
-    return ["--queries", f"data/queries_{qset}.csr", "--query-ids", f"data/qids_{qset}.txt"]
+    f = files(qset)
+    return ["--queries", str(f["queries"]), "--query-ids", str(f["qids"])]
 
 
 def one(cfg: dict, common: dict, qset: str, rep: int):

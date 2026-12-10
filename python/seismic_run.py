@@ -30,14 +30,18 @@ import numpy as np  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from csr import read_csr  # noqa: E402
+from paths import files  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA, INDEX, RUNS = ROOT / "data", ROOT / "index", ROOT / "runs"
-JSONL = DATA / "seismic_docs_1m.jsonl"
+def jsonl(collection: str) -> Path:
+    return DATA / ("seismic_docs_1m.jsonl" if collection == "msmarco" else f"seismic_docs_{collection}.jsonl")
 
 
-def export():
-    m = read_csr(DATA / "docs_1m.csr")
+def export(qset: str = "dev"):
+    f_ = files(qset)
+    JSONL = jsonl(f_["collection"])
+    m = read_csr(f_["docs"])
     with open(JSONL, "w") as f:
         for i in range(m.shape[0]):
             a, b = m.indptr[i], m.indptr[i + 1]
@@ -46,27 +50,30 @@ def export():
     print(f"wrote {JSONL} ({JSONL.stat().st_size / 1e9:.2f} GB)")
 
 
-def index_path(n_postings: int) -> Path:
-    return INDEX / f"seismic_np{n_postings}.bin"
+def index_path(n_postings: int, collection: str = "msmarco") -> Path:
+    prefix = "" if collection == "msmarco" else f"{collection}_"
+    return INDEX / f"seismic_{prefix}np{n_postings}.bin"
 
 
-def build(n_postings: int):
+def build(n_postings: int, qset: str = "dev"):
     from seismic import SeismicIndexDotVByte
 
+    coll = files(qset)["collection"]
     t = time.time()
     idx = SeismicIndexDotVByte.build(
-        str(JSONL), n_postings=n_postings, centroid_fraction=0.2, min_cluster_size=2,
+        str(jsonl(coll)), n_postings=n_postings, centroid_fraction=0.2, min_cluster_size=2,
         summary_energy=0.5, max_fraction=3.0, doc_cut=15, load_content=False, num_threads=0,
     )
     secs = time.time() - t
-    idx.save(str(index_path(n_postings)))
-    size = sum(p.stat().st_size for p in INDEX.glob(f"seismic_np{n_postings}.bin*"))
+    idx.save(str(index_path(n_postings, coll)))
+    size = sum(p.stat().st_size for p in INDEX.glob(index_path(n_postings, coll).name + "*"))
     print(f"seismic n_postings={n_postings}: build {secs:.0f}s (all threads), index on disk {size / 1e6:.0f} MB")
 
 
 def load_queries(name: str):
-    q = read_csr(DATA / f"queries_{name}.csr")
-    qids = [l.strip() for l in open(DATA / f"qids_{name}.txt")]
+    f = files(name)
+    q = read_csr(f["queries"])
+    qids = [l.strip() for l in open(f["qids"])]
     return q, qids
 
 
@@ -75,7 +82,7 @@ def seeds(n_postings: int, name: str, query_cut: int, heap_factor: float, s: int
     import seismic
     from seismic import SeismicIndexDotVByte
 
-    idx = SeismicIndexDotVByte.load(str(index_path(n_postings)) + ".index.seismic")
+    idx = SeismicIndexDotVByte.load(str(index_path(n_postings, files(name)["collection"])) + ".index.seismic")
     q, qids = load_queries(name)
     st = seismic.get_seismic_string()
     comps, vals = [], []
@@ -105,9 +112,9 @@ def search(n_postings: int, name: str, query_cut: int, heap_factor: float, k: in
     from seismic import SeismicIndexDotVByte
 
     # save() appends ".index.seismic" to the path it is given; load() wants the full name
-    idx = SeismicIndexDotVByte.load(str(index_path(n_postings)) + ".index.seismic")
+    idx = SeismicIndexDotVByte.load(str(index_path(n_postings, files(name)["collection"])) + ".index.seismic")
     q, qids = load_queries(name)
-    doc_ids = [l.strip() for l in open(DATA / "doc_ids_1m.txt")]
+    doc_ids = [l.strip() for l in open(files(name)["doc_ids"])]
     st = seismic.get_seismic_string()
     comps, vals = [], []
     for i in range(q.shape[0]):
@@ -150,9 +157,9 @@ def main():
     ap.add_argument("--heap-factor", type=float, default=0.9)
     a = ap.parse_args()
     if a.cmd == "export":
-        export()
+        export(a.set)
     elif a.cmd == "build":
-        build(a.n_postings)
+        build(a.n_postings, a.set)
     elif a.cmd == "seeds":
         seeds(a.n_postings, a.set, a.query_cut, a.heap_factor, a.seeds)
     else:

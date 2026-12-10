@@ -9,7 +9,7 @@ latency averaged over repeats (quality is identical across repeats, so it is tak
 
 Columns
 - recall10_exact: share of exact SPLADE's top 10 found in the run's top 10 (the "same accuracy" measure, D7)
-- ndcg10 (DL sets), mrr10 (rel >= 2 on DL, >= 1 on dev), recall1000 (only when k >= 1000)
+- ndcg10 (every set but dev), mrr10 (rel >= 2 on DL, >= 1 on dev and BEIR), recall1000 (only when k >= 1000)
 - ms_mean, ms_p50, ms_p99 (per-query latency, mean over repeats), repeats
 - docs_scored, postings, hops, seed_ms (means from the stats files, when present)
 """
@@ -22,9 +22,13 @@ from pathlib import Path
 
 import numpy as np
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from paths import BEIR_SETS, MSMARCO_SETS, files  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent.parent
-RUNS, RESULTS, RAW = ROOT / "runs", ROOT / "results", ROOT / "data" / "raw"
-NAME = re.compile(r"^(?P<name>.+?)(?:_r(?P<rep>\d+))?_k(?P<k>\d+)_(?P<set>dl19|dl20|dev)$")
+RUNS, RESULTS = ROOT / "runs", ROOT / "results"
+SETS = "|".join(re.escape(s) for s in MSMARCO_SETS + BEIR_SETS)
+NAME = re.compile(rf"^(?P<name>.+?)(?:_r(?P<rep>\d+))?_k(?P<k>\d+)_(?P<set>{SETS})$")
 
 
 def read_run(path, depth: int = 1000) -> dict[str, list[str]]:
@@ -52,8 +56,8 @@ def quality(run_path: Path, qset: str, k: int, exact: dict) -> dict:
     import ir_measures as M
     from ir_measures import RR, R, nDCG
 
-    qrels = list(M.read_trec_qrels(str(RAW / f"qrels.{qset}.tsv")))
-    rel = 1 if qset == "dev" else 2
+    qrels = list(M.read_trec_qrels(str(files(qset)["qrels"])))
+    rel = 2 if qset in ("dl19", "dl20") else 1
     measures = [RR(rel=rel) @ 10] + ([nDCG @ 10] if qset != "dev" else []) + ([R(rel=rel) @ 1000] if k >= 1000 else [])
     agg = M.calc_aggregate(measures, qrels, list(M.read_trec_run(str(run_path))))
     out = {"recall10_exact": recall_vs_exact(read_run(run_path, 10), exact, 10), "mrr10": agg[RR(rel=rel) @ 10]}
@@ -80,7 +84,7 @@ def main(paths: list[Path]):
         m = NAME.match(p.name[: -len(".trec")])
         if m and m["name"] != "exact":
             groups[(m["name"], int(m["k"]), m["set"])].append(p)
-    exact = {s: read_run(RUNS / f"exact_{s}.trec", 10) for s in ["dl19", "dl20", "dev"] if (RUNS / f"exact_{s}.trec").exists()}
+    exact = {s: read_run(RUNS / f"exact_{s}.trec", 10) for s in MSMARCO_SETS + BEIR_SETS if (RUNS / f"exact_{s}.trec").exists()}
 
     rows = []
     for (name, k, qset), files in sorted(groups.items()):
