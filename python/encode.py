@@ -8,7 +8,8 @@ Model: naver/splade-cocondenser-ensembledistil (Big-ANN's README names it). SPLA
 max over tokens of log(1 + relu(MLM logits)), masked; only weights > 0 are kept.
 Text: BEIR convention "title text" for docs. max_length 256 for docs (same budget as the MS MARCO
 passages; long TREC-COVID abstracts get cut), 64 for queries.
-Device: Apple GPU (MPS) when available, else CPU. Docs are encoded in shards of 20,000 so an
+Device: Apple GPU (MPS) when available, else CPU. Batches are capped at 2,048 padded tokens (memory).
+Docs are encoded in shards of 20,000 so an
 interrupted run resumes where it stopped (data/beir/<name>/shards/).
 
 Outputs in data/beir/<name>/:
@@ -45,19 +46,29 @@ class Splade:
         self.tok = AutoTokenizer.from_pretrained(MODEL)
         self.model = AutoModelForMaskedLM.from_pretrained(MODEL).to(self.device).eval()
 
-    def encode(self, texts: list[str], max_length: int, batch: int = 32) -> csr_matrix:
+    def encode(self, texts: list[str], max_length: int, token_budget: int = 2048, max_batch: int = 64) -> csr_matrix:
+        """Batches hold at most `token_budget` padded tokens. The MLM logits are batch x tokens x
+        30,522 floats (32 x 256 tokens = 1 GB), so long-doc batches must stay small on a 16 GB Mac."""
         torch = self.torch
         rows = []
-        order = np.argsort([len(t) for t in texts])  # similar lengths per batch = less padding
+        lens = [len(self.tok(t, max_length=max_length, truncation=True)["input_ids"]) for t in texts]
+        order = np.argsort(lens)  # similar lengths per batch = less padding
         out = [None] * len(texts)
         with torch.inference_mode():
-            for i in range(0, len(texts), batch):
-                idx = order[i:i + batch]
+            i = 0
+            while i < len(order):
+                n = max(1, min(max_batch, token_budget // max(lens[order[min(i + max_batch, len(order)) - 1]], 1)))
+                idx = order[i:i + n]
+                i += n
                 enc = self.tok([texts[j] for j in idx], max_length=max_length, truncation=True,
                                padding=True, return_tensors="pt").to(self.device)
                 logits = self.model(**enc).logits
-                w = torch.log1p(torch.relu(logits)) * enc["attention_mask"].unsqueeze(-1)
-                vecs = w.max(dim=1).values.float().cpu().numpy()
+                logits.relu_().log1p_()  # in place: no extra full-size copies
+                logits.mul_(enc["attention_mask"].unsqueeze(-1))
+                vecs = logits.max(dim=1).values.float().cpu().numpy()
+                del logits, enc
+                if self.device == "mps":
+                    torch.mps.empty_cache()
                 for j, v in zip(idx, vecs):
                     nz = np.flatnonzero(v > 0)
                     out[j] = (nz.astype(np.int32), v[nz].astype(np.float32))

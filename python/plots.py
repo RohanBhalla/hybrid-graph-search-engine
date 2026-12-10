@@ -17,6 +17,11 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from paths import files  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent.parent
 RESULTS = ROOT / "results"
 
@@ -54,7 +59,8 @@ def main():
     ax.set_xscale("log")
     ax.set_xlabel("ms / query (log scale, 1 thread)")
     ax.set_ylabel("recall@10 vs exact SPLADE")
-    ax.set_title(f"Speed vs recall, MS MARCO 1M, {a.set}")
+    coll = files(a.set)["collection"]
+    ax.set_title(f"Speed vs recall, {'MS MARCO 1M' if coll == 'msmarco' else 'BEIR ' + coll}, {a.set}")
     ax.grid(True, which="both", lw=0.3, alpha=0.5)
     ax.legend(fontsize=8)
     out_dir = RESULTS / "plots"
