@@ -345,3 +345,22 @@ Built with the authors' tuned splade-cocondenser settings (dotvbyte, centroid 0.
 - RQ2 answer, honestly: the hybrid beats plain HNSW, MaxScore and two-step rerank, but **not** a state-of-the-art approximate inverted index
 - Our hybrid's bottleneck is its MaxScore seed step (0.45–1.5 ms) — Seismic alone is faster than our seed step
 - Natural follow-ups: (a) Seismic as the seed step for the graph; (b) Seismic's built-in k-NN graph mode (nknn), i.e. the CIKM 2024 "Seismic + k-NN graph" paper — the closest related work
+
+## Seismic seeds + graph (D13) — dev, k=10, native build, dense + stamp, 2026-12-10
+Seed step = Seismic top-s (1 thread, time measured per query and included), then our graph step from those seeds.
+
+**Fastest setting reaching each recall@10 target:**
+| Target | Seismic alone | Seismic seeds + adaptive LADR | Seismic seeds + HNSW walk | Seismic seeds + rerank only | MaxScore seeds + LADR |
+|---|---|---|---|---|---|
+| ≥ 0.90 | **0.096 ms** | 0.148 | 0.169 | 0.127 | 0.79 |
+| ≥ 0.95 | **0.134 ms** | 0.148 | 0.169 | 0.217 | 0.79 |
+| ≥ 0.97 | **0.186 ms** | 0.215 | 0.234 | 0.217 | 1.69 |
+| ≥ 0.98 | 0.235 | **0.215 ms** | 0.248 | — | 1.69 |
+| ≥ 0.99 | ~0.44 (best 0.990) | **0.282 ms** | 0.307 | — | 1.69 |
+
+- **Below ~95% recall, Seismic alone is best.** The graph step costs ~0.08–0.1 ms, more than it saves
+- **At 98–99% recall, Seismic seeds + graph beats Seismic alone** (~1.5× at 99%): 10–30 cheap seeds plus a short graph walk reach the last few % that Seismic only gets by scanning much more
+- Graph adds a lot over rerank-only (s10 seeds: 0.856 → 0.962 recall for +0.08 ms)
+- Adaptive LADR stays slightly ahead of the HNSW walk from the same seeds
+- Native CPU flags changed our timings little (MaxScore 19.7 ms, HNSW ef=160 1.35 ms)
+- **Story for the report:** inverted-index seeding is what makes graph search on SPLADE fast; with a strong seed step (Seismic), a graph step is a cheap way to push recall from ~97% to 99%+

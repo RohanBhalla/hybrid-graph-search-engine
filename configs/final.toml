@@ -1,0 +1,98 @@
+# Final timing runs: every setting 5x on dev, DL19, DL20 (interleaved). See python/sweep.py.
+#   python python/sweep.py configs/final.toml && python python/evaluate.py runs/final_*.trec
+[common]
+prefix = "final_"
+k = 10
+repeats = 5
+sets = ["dev", "dl19", "dl20"]
+args = ["--docs", "data/docs_1m.csr", "--graph-dir", "index", "--graph", "hnsw_m16_efc100",
+        "--index", "index/invidx.bin", "--doc-ids", "data/doc_ids_1m.txt",
+        "--scorer", "dense", "--visited", "stamp"]
+
+# --- inverted index (MaxScore; scorer/visited flags do not affect it)
+[[run]]
+name = "maxscore_full"
+args = ["--method", "maxscore"]
+[[run]]
+name = "maxscore_t30"
+args = ["--method", "maxscore", "--query-terms", "30"]
+[[run]]
+name = "maxscore_t20"
+args = ["--method", "maxscore", "--query-terms", "20"]
+
+# --- plain HNSW
+[[run]]
+name = "hnsw_ef40"
+args = ["--method", "hnsw", "--ef", "40"]
+[[run]]
+name = "hnsw_ef160"
+args = ["--method", "hnsw", "--ef", "160"]
+[[run]]
+name = "hnsw_ef640"
+args = ["--method", "hnsw", "--ef", "640"]
+
+# --- MaxScore seeds
+[[run]]
+name = "mshybrid_t3_s10_ef20"
+args = ["--method", "hybrid", "--seed-terms", "3", "--seeds", "10", "--ef", "20"]
+[[run]]
+name = "mshybrid_t3_s100_ef10"
+args = ["--method", "hybrid", "--seed-terms", "3", "--seeds", "100", "--ef", "10"]
+[[run]]
+name = "mshybrid_t5_s100_ef20"
+args = ["--method", "hybrid", "--seed-terms", "5", "--seeds", "100", "--ef", "20"]
+[[run]]
+name = "msladr_t3_s100_c10"
+args = ["--method", "ladr-ada", "--seed-terms", "3", "--seeds", "100", "--depth", "10"]
+[[run]]
+name = "msladr_t5_s100_c20"
+args = ["--method", "ladr-ada", "--seed-terms", "5", "--seeds", "100", "--depth", "20"]
+[[run]]
+name = "msrerank_t5_s100"
+args = ["--method", "rerank", "--seed-terms", "5", "--seeds", "100"]
+[[run]]
+name = "randhybrid_s100_ef160"
+args = ["--method", "hybrid", "--seed-mode", "random", "--seeds", "100", "--ef", "160"]
+
+# --- Seismic alone
+[[run]]
+name = "seismic_np500_qc3_hf1.0"
+seismic = { np = 500, qc = 3, hf = 1.0 }
+[[run]]
+name = "seismic_np500_qc6_hf1.0"
+seismic = { np = 500, qc = 6, hf = 1.0 }
+[[run]]
+name = "seismic_np1000_qc4_hf0.9"
+seismic = { np = 1000, qc = 4, hf = 0.9 }
+[[run]]
+name = "seismic_np1000_qc6_hf0.8"
+seismic = { np = 1000, qc = 6, hf = 0.8 }
+[[run]]
+name = "seismic_np1000_qc10_hf0.7"
+seismic = { np = 1000, qc = 10, hf = 0.7 }
+
+# --- Seismic seeds + graph
+[[run]]
+name = "szladr_q3_s10_c10"
+args = ["--method", "ladr-ada", "--depth", "10"]
+seeds = { np = 500, qc = 3, hf = 1.0, s = 10 }
+[[run]]
+name = "szladr_q4_s30_c10"
+args = ["--method", "ladr-ada", "--depth", "10"]
+seeds = { np = 500, qc = 4, hf = 1.0, s = 30 }
+[[run]]
+name = "szladr_q6_s30_c10"
+args = ["--method", "ladr-ada", "--depth", "10"]
+seeds = { np = 500, qc = 6, hf = 0.9, s = 30 }
+[[run]]
+name = "szhybrid_q3_s10_ef10"
+args = ["--method", "hybrid", "--ef", "10"]
+seeds = { np = 500, qc = 3, hf = 1.0, s = 10 }
+[[run]]
+name = "szhybrid_q6_s30_ef10"
+args = ["--method", "hybrid", "--ef", "10"]
+seeds = { np = 500, qc = 6, hf = 0.9, s = 30 }
+[[run]]
+name = "szrerank_q6_s30"
+args = ["--method", "rerank"]
+seeds = { np = 500, qc = 6, hf = 0.9, s = 30 }
