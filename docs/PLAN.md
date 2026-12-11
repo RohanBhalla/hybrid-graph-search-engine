@@ -398,3 +398,31 @@ Config: `configs/beir_fiqa.toml` (written by `python/make_beir_config.py fiqa 50
 - Same ordering as MS MARCO; Seismic seeds + graph is now fastest at **every** target (FiQA is harder for Seismic's static pruning)
 - Random seeds = plain HNSW again (0.964 vs 0.963 recall at ef160); rerank-only t5 s100 0.874 → graph 0.965 (+0.14 ms)
 - Plain HNSW loses nDCG@10 at the same recall (0.335 at 96% vs exact 0.348, p < 0.001); seeded methods ≈ exact
+
+## ✅ BEIR TREC-COVID (RQ4) — 171,332 docs, 50 queries, 3 interleaved repeats, 2026-12-11
+Encoding: 2 h 24 min on the M1 GPU (~20 docs/s), token-budget batches + MPS memory cap (0.6/0.5 watermarks); RSS ≤ 0.9 GB, no new swap.
+Exact SPLADE: nDCG@10 0.728, MRR@10 0.908 (published SPLADE++ ≈ 0.71–0.73 → encoding OK). Avg 163 terms/doc, 60/query.
+Seismic n_postings 100 / 300 (scaled like FiQA); np100 tops out at 67%. Extra high-recall settings added at the end of `configs/beir_trec-covid.toml`.
+Table: `results/final_trec-covid.csv`.
+
+**Fastest ms/query per recall@10 target:**
+| Target | MaxScore | HNSW | MaxScore seeds + graph | Seismic | **Seismic seeds + graph** |
+|---|---|---|---|---|---|
+| ≥ 0.90 | 8.82 | 1.57 | 1.86 | **0.347** | 0.489 |
+| ≥ 0.95 | 10.99 | 9.19 | 2.00 | 0.591 | **0.489** |
+| ≥ 0.98 | 13.88 | — (0.956) | 3.56 | — (0.974) | **0.851** |
+| ≥ 0.99 | — (0.982, 8-bit) | — | 3.90 (t10 s200) | — | **1.112** (0.992) |
+
+- Hardest collection for graph search: HNSW stops at 95.6% (ef 2560, 16K docs scored, 9.2 ms)
+- Top-word seeds are weaker (RQ4 hypothesis): MaxScore seeds need the top 10 words to pass 98%
+- Seeds-only rerank 0.878 → with graph 0.946; random seeds 0.878 vs HNSW 0.890
+- No method differs significantly from exact on nDCG@10 (50 queries; all p > 0.05)
+
+## ✅ RQ4 answer + final summary (2026-12-11)
+`python python/summary.py` → `results/summary_targets.csv`; `python python/significance.py ...` → `results/significance.csv`;
+`python python/report_plots.py` → `results/plots/report_{pareto,targets}.png`.
+
+- **Same ranking of methods on all three collections.** Seismic seeds + graph is the only method reaching 99% everywhere (0.31 / 0.57 / 1.11 ms)
+- The hybrid's edge over Seismic alone **grows** on BEIR (Seismic's static pruning struggles more), opposite to the hypothesis that it would shrink
+- Seeds matter (random = plain HNSW everywhere); the graph step adds 7–9 recall points over seeds-only for ~0.15 ms
+- Report (simple-language, with charts): https://claude.ai/artifact/YQnXQGPhsTViqVnJS2AvqS

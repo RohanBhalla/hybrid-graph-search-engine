@@ -4,6 +4,25 @@ Fast approximate search over SPLADE vectors. A cheap inverted-index lookup on th
 
 Course project for CS 6913 Web Search Engines (NYU, Fall 2026). Full plan: [docs/PLAN.md](docs/PLAN.md).
 
+## Results
+Seismic seeds + a short graph walk is the fastest way to 98–99% of SPLADE's exact top 10 on every collection tested
+(1 thread, laptop):
+
+| Fastest ms/query to 99% recall@10 | MaxScore | HNSW | MaxScore seeds + graph | Seismic | Seismic seeds + graph |
+|---|---|---|---|---|---|
+| MS MARCO 1M (dev) | 19.8 | — | 1.66 | — (98.99%) | **0.31** |
+| FiQA | 3.88 | — | — | — | **0.57** |
+| TREC-COVID | — | — | 3.90 | — | **1.11** |
+
+Below ~97% recall, Seismic alone is fastest on MS MARCO. Details: [docs/PLAN.md](docs/PLAN.md), tables in `results/`,
+figures `results/plots/report_pareto.png` and `results/plots/report_targets.png`.
+
+Reproduce BEIR: `python python/encode.py beir --name fiqa`, `scripts/beir_prepare.sh fiqa 50 150`,
+`python python/sweep.py configs/beir_fiqa.toml`, `python python/evaluate.py runs/b_*_fiqa.trec`,
+then `python python/summary.py`, `python python/significance.py runs/*_r1_k10_*.trec`, `python python/report_plots.py`.
+
+![Speed vs recall](results/plots/report_pareto.png)
+
 ## Research questions
 1. Is graph search faster than the inverted index for SPLADE at the same accuracy?
 2. Is the hybrid faster than both?
@@ -73,5 +92,7 @@ pip install -r python/requirements.txt
 - [x] Seeded HNSW search (vendored hnsw_rs in `rust/vendor/hnsw_rs`, see VENDORED.md)
 - [x] Hybrid: `search --method hybrid --seed-terms t --seeds s --ef N`
 - [x] LADR-style variant (`ladr-pro`, `ladr-ada`) on HNSW layer-0 neighbour lists; two-step `rerank` baseline; `--seed-mode random` ablation
-- [ ] Seismic baseline
-- [ ] Experiments, BEIR, report
+- [x] Seismic baseline (`python/seismic_run.py`) and Seismic seeds for the graph (`--seed-file`)
+- [x] RQ3 cost switches (`--scorer merge|dense|compact`, `--visited hash|stamp`)
+- [x] Final runs: MS MARCO (5 repeats), BEIR FiQA + TREC-COVID (3 repeats), significance tests, plots
+- [x] Report: https://claude.ai/artifact/YQnXQGPhsTViqVnJS2AvqS

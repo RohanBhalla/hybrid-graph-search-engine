@@ -1,0 +1,86 @@
+collection,set,target,group,ms,setting,recall10,quality
+MS MARCO 1M (dev),dev,0.9,MaxScore,7.818,maxscore_t20,0.9266,0.6743
+MS MARCO 1M (dev),dev,0.9,HNSW,1.383,hnsw_ef160,0.9104,0.6245
+MS MARCO 1M (dev),dev,0.9,MaxScore seeds + graph,0.683,mshybrid_t3_s10_ef20,0.9276,0.6681
+MS MARCO 1M (dev),dev,0.9,Seismic,0.110,seismic_np500_qc6_hf1.0,0.9091,0.6759
+MS MARCO 1M (dev),dev,0.9,Seismic seeds + graph,0.165,szladr_q3_s10_c10,0.9616,0.6758
+MS MARCO 1M (dev),dev,0.95,MaxScore,11.928,maxscore_t30,0.9636,0.6765
+MS MARCO 1M (dev),dev,0.95,HNSW,5.530,hnsw_ef640,0.9508,0.6513
+MS MARCO 1M (dev),dev,0.95,MaxScore seeds + graph,0.838,mshybrid_t3_s100_ef10,0.9530,0.6740
+MS MARCO 1M (dev),dev,0.95,Seismic,0.140,seismic_np1000_qc4_hf0.9,0.9517,0.6754
+MS MARCO 1M (dev),dev,0.95,Seismic seeds + graph,0.165,szladr_q3_s10_c10,0.9616,0.6758
+MS MARCO 1M (dev),dev,0.98,MaxScore,19.798,maxscore_full,0.9930,0.6758
+MS MARCO 1M (dev),dev,0.98,MaxScore seeds + graph,1.660,msladr_t5_s100_c20,0.9915,0.6744
+MS MARCO 1M (dev),dev,0.98,Seismic,0.295,seismic_np1000_qc6_hf0.8,0.9810,0.6752
+MS MARCO 1M (dev),dev,0.98,Seismic seeds + graph,0.210,szladr_q4_s30_c10,0.9841,0.6758
+MS MARCO 1M (dev),dev,0.99,MaxScore,19.798,maxscore_full,0.9930,0.6758
+MS MARCO 1M (dev),dev,0.99,MaxScore seeds + graph,1.660,msladr_t5_s100_c20,0.9915,0.6744
+MS MARCO 1M (dev),dev,0.99,Seismic seeds + graph,0.308,szladr_q6_s30_c10,0.9925,0.6751
+MS MARCO 1M (DL19),dl19,0.9,MaxScore,5.847,maxscore_t20,0.9395,0.7548
+MS MARCO 1M (DL19),dl19,0.9,HNSW,0.415,hnsw_ef40,0.9047,0.6789
+MS MARCO 1M (DL19),dl19,0.9,MaxScore seeds + graph,0.507,mshybrid_t3_s10_ef20,0.9907,0.7485
+MS MARCO 1M (DL19),dl19,0.9,Seismic,0.062,seismic_np500_qc3_hf1.0,0.9349,0.7457
+MS MARCO 1M (DL19),dl19,0.9,Seismic seeds + graph,0.104,szladr_q3_s10_c10,0.9907,0.7503
+MS MARCO 1M (DL19),dl19,0.95,MaxScore,9.563,maxscore_t30,0.9698,0.7520
+MS MARCO 1M (DL19),dl19,0.95,HNSW,1.116,hnsw_ef160,0.9767,0.7266
+MS MARCO 1M (DL19),dl19,0.95,MaxScore seeds + graph,0.507,mshybrid_t3_s10_ef20,0.9907,0.7485
+MS MARCO 1M (DL19),dl19,0.95,Seismic,0.087,seismic_np500_qc6_hf1.0,0.9512,0.7461
+MS MARCO 1M (DL19),dl19,0.95,Seismic seeds + graph,0.104,szladr_q3_s10_c10,0.9907,0.7503
+MS MARCO 1M (DL19),dl19,0.98,MaxScore,16.256,maxscore_full,1.0000,0.7491
+MS MARCO 1M (DL19),dl19,0.98,MaxScore seeds + graph,0.507,mshybrid_t3_s10_ef20,0.9907,0.7485
+MS MARCO 1M (DL19),dl19,0.98,Seismic,0.246,seismic_np1000_qc10_hf0.7,0.9860,0.7448
+MS MARCO 1M (DL19),dl19,0.98,Seismic seeds + graph,0.104,szladr_q3_s10_c10,0.9907,0.7503
+MS MARCO 1M (DL19),dl19,0.99,MaxScore,16.256,maxscore_full,1.0000,0.7491
+MS MARCO 1M (DL19),dl19,0.99,MaxScore seeds + graph,0.507,mshybrid_t3_s10_ef20,0.9907,0.7485
+MS MARCO 1M (DL19),dl19,0.99,Seismic seeds + graph,0.104,szladr_q3_s10_c10,0.9907,0.7503
+MS MARCO 1M (DL20),dl20,0.9,MaxScore,6.298,maxscore_t20,0.9370,0.7259
+MS MARCO 1M (DL20),dl20,0.9,HNSW,0.433,hnsw_ef40,0.9704,0.7334
+MS MARCO 1M (DL20),dl20,0.9,MaxScore seeds + graph,0.534,mshybrid_t3_s10_ef20,0.9741,0.7329
+MS MARCO 1M (DL20),dl20,0.9,Seismic,0.062,seismic_np500_qc3_hf1.0,0.9519,0.7251
+MS MARCO 1M (DL20),dl20,0.9,Seismic seeds + graph,0.123,szladr_q3_s10_c10,0.9907,0.7284
+MS MARCO 1M (DL20),dl20,0.95,MaxScore,10.337,maxscore_t30,0.9759,0.7291
+MS MARCO 1M (DL20),dl20,0.95,HNSW,0.433,hnsw_ef40,0.9704,0.7334
+MS MARCO 1M (DL20),dl20,0.95,MaxScore seeds + graph,0.534,mshybrid_t3_s10_ef20,0.9741,0.7329
+MS MARCO 1M (DL20),dl20,0.95,Seismic,0.062,seismic_np500_qc3_hf1.0,0.9519,0.7251
+MS MARCO 1M (DL20),dl20,0.95,Seismic seeds + graph,0.123,szladr_q3_s10_c10,0.9907,0.7284
+MS MARCO 1M (DL20),dl20,0.98,MaxScore,17.064,maxscore_full,0.9944,0.7271
+MS MARCO 1M (DL20),dl20,0.98,HNSW,4.380,hnsw_ef640,0.9852,0.7308
+MS MARCO 1M (DL20),dl20,0.98,MaxScore seeds + graph,0.783,msladr_t3_s100_c10,0.9944,0.7297
+MS MARCO 1M (DL20),dl20,0.98,Seismic,0.104,seismic_np1000_qc4_hf0.9,0.9852,0.7278
+MS MARCO 1M (DL20),dl20,0.98,Seismic seeds + graph,0.123,szladr_q3_s10_c10,0.9907,0.7284
+MS MARCO 1M (DL20),dl20,0.99,MaxScore,17.064,maxscore_full,0.9944,0.7271
+MS MARCO 1M (DL20),dl20,0.99,MaxScore seeds + graph,0.783,msladr_t3_s100_c10,0.9944,0.7297
+MS MARCO 1M (DL20),dl20,0.99,Seismic,0.166,seismic_np1000_qc6_hf0.8,0.9926,0.7298
+MS MARCO 1M (DL20),dl20,0.99,Seismic seeds + graph,0.123,szladr_q3_s10_c10,0.9907,0.7284
+FiQA,fiqa,0.9,MaxScore,2.329,maxscore_t30,0.9248,0.3461
+FiQA,fiqa,0.9,HNSW,0.478,hnsw_ef80,0.9306,0.3291
+FiQA,fiqa,0.9,MaxScore seeds + graph,0.507,msladr_t5_s100_c20,0.9701,0.3440
+FiQA,fiqa,0.9,Seismic,0.180,seismic_np150_qc6_hf0.8,0.9398,0.3487
+FiQA,fiqa,0.9,Seismic seeds + graph,0.151,szladr_np50_q4_s30_c10,0.9022,0.3404
+FiQA,fiqa,0.95,MaxScore,3.876,maxscore_full,0.9912,0.3475
+FiQA,fiqa,0.95,HNSW,0.834,hnsw_ef160,0.9631,0.3349
+FiQA,fiqa,0.95,MaxScore seeds + graph,0.507,msladr_t5_s100_c20,0.9701,0.3440
+FiQA,fiqa,0.95,Seismic,0.292,seismic_np150_qc10_hf0.7,0.9730,0.3470
+FiQA,fiqa,0.95,Seismic seeds + graph,0.243,szladr_np50_q6_s30_c20,0.9576,0.3461
+FiQA,fiqa,0.98,MaxScore,3.876,maxscore_full,0.9912,0.3475
+FiQA,fiqa,0.98,HNSW,2.752,hnsw_ef640,0.9878,0.3426
+FiQA,fiqa,0.98,MaxScore seeds + graph,0.667,msladr_t5_s200_c40,0.9894,0.3466
+FiQA,fiqa,0.98,Seismic,0.463,seismic_np150_qc15_hf0.6,0.9816,0.3477
+FiQA,fiqa,0.98,Seismic seeds + graph,0.326,szladr_np150_q6_s30_c20,0.9877,0.3468
+FiQA,fiqa,0.99,MaxScore,3.876,maxscore_full,0.9912,0.3475
+FiQA,fiqa,0.99,Seismic seeds + graph,0.573,szladr_np150_q10_s30_c40,0.9975,0.3478
+TREC-COVID,trec-covid,0.9,MaxScore,8.815,maxscore_t30,0.9080,0.7194
+TREC-COVID,trec-covid,0.9,HNSW,1.570,hnsw_ef320,0.9040,0.7391
+TREC-COVID,trec-covid,0.9,MaxScore seeds + graph,1.859,msladr_t5_s100_c20,0.9440,0.7281
+TREC-COVID,trec-covid,0.9,Seismic,0.347,seismic_np300_qc6_hf0.8,0.9260,0.7289
+TREC-COVID,trec-covid,0.9,Seismic seeds + graph,0.489,szladr_np300_q6_s30_c20,0.9680,0.7328
+TREC-COVID,trec-covid,0.95,MaxScore,10.992,maxscore_t40,0.9520,0.7220
+TREC-COVID,trec-covid,0.95,HNSW,9.188,hnsw_ef2560,0.9560,0.7237
+TREC-COVID,trec-covid,0.95,MaxScore seeds + graph,2.004,mshybrid_t5_s100_ef40,0.9640,0.7297
+TREC-COVID,trec-covid,0.95,Seismic,0.591,seismic_np300_qc10_hf0.7,0.9560,0.7218
+TREC-COVID,trec-covid,0.95,Seismic seeds + graph,0.489,szladr_np300_q6_s30_c20,0.9680,0.7328
+TREC-COVID,trec-covid,0.98,MaxScore,13.879,maxscore_full,0.9820,0.7255
+TREC-COVID,trec-covid,0.98,MaxScore seeds + graph,3.564,msladr_t10_s100_c40,0.9840,0.7268
+TREC-COVID,trec-covid,0.98,Seismic seeds + graph,0.851,szladr_np300_q10_s30_c40,0.9840,0.7294
+TREC-COVID,trec-covid,0.99,MaxScore seeds + graph,3.900,msladr_t10_s200_c80,0.9940,0.7281
+TREC-COVID,trec-covid,0.99,Seismic seeds + graph,1.112,szladr_np300_q10_s50_c80,0.9900,0.7301

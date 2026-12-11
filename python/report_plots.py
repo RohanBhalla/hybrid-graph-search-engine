@@ -106,6 +106,7 @@ def fig_targets():
                 ax.text(v * 1.08, y, f"{v:.2f} ms" if v < 10 else f"{v:.1f} ms", va="center", fontsize=8, color=INK)
             ax.set_xscale("log")
             ax.set_xlim(0.01, 60)
+            ax.set_ylim(-0.6, len(names) - 0.4)
             ax.set_yticks(range(len(names)))
             ax.set_yticklabels(list(reversed(names)) if col == 0 else [], fontsize=9, color=INK)
             ax.set_title(f"{title}: {target:.0%} recall" if row == 0 else f"{target:.0%} recall", fontsize=10,

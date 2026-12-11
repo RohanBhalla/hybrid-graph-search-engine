@@ -1,0 +1,195 @@
+# BEIR trec-covid (RQ4), written by python/make_beir_config.py. See python/sweep.py.
+#   python python/sweep.py configs/beir_trec-covid.toml && python python/evaluate.py runs/b_*_trec-covid.trec
+[common]
+prefix = "b_"
+k = 10
+repeats = 3
+sets = ["trec-covid"]
+args = ["--docs", "data/beir/trec-covid/docs.csr", "--graph-dir", "index/trec-covid", "--graph", "hnsw_m16_efc100",
+        "--index", "index/trec-covid/invidx.bin", "--doc-ids", "data/beir/trec-covid/doc_ids.txt",
+        "--scorer", "dense", "--visited", "stamp"]
+
+[[run]]
+name = "maxscore_full"
+args = ["--method", "maxscore"]
+
+[[run]]
+name = "maxscore_t30"
+args = ["--method", "maxscore", "--query-terms", "30"]
+
+[[run]]
+name = "maxscore_t20"
+args = ["--method", "maxscore", "--query-terms", "20"]
+
+[[run]]
+name = "maxscore_t10"
+args = ["--method", "maxscore", "--query-terms", "10"]
+
+[[run]]
+name = "hnsw_ef20"
+args = ["--method", "hnsw", "--ef", "20"]
+
+[[run]]
+name = "hnsw_ef40"
+args = ["--method", "hnsw", "--ef", "40"]
+
+[[run]]
+name = "hnsw_ef80"
+args = ["--method", "hnsw", "--ef", "80"]
+
+[[run]]
+name = "hnsw_ef160"
+args = ["--method", "hnsw", "--ef", "160"]
+
+[[run]]
+name = "hnsw_ef320"
+args = ["--method", "hnsw", "--ef", "320"]
+
+[[run]]
+name = "hnsw_ef640"
+args = ["--method", "hnsw", "--ef", "640"]
+
+[[run]]
+name = "mshybrid_t3_s10_ef20"
+args = ["--method", "hybrid", "--seed-terms", "3", "--seeds", "10", "--ef", "20"]
+
+[[run]]
+name = "mshybrid_t3_s100_ef10"
+args = ["--method", "hybrid", "--seed-terms", "3", "--seeds", "100", "--ef", "10"]
+
+[[run]]
+name = "mshybrid_t5_s100_ef20"
+args = ["--method", "hybrid", "--seed-terms", "5", "--seeds", "100", "--ef", "20"]
+
+[[run]]
+name = "mshybrid_t5_s100_ef40"
+args = ["--method", "hybrid", "--seed-terms", "5", "--seeds", "100", "--ef", "40"]
+
+[[run]]
+name = "mshybrid_t5_s100_ef80"
+args = ["--method", "hybrid", "--seed-terms", "5", "--seeds", "100", "--ef", "80"]
+
+[[run]]
+name = "msladr_t3_s100_c10"
+args = ["--method", "ladr-ada", "--seed-terms", "3", "--seeds", "100", "--depth", "10"]
+
+[[run]]
+name = "msladr_t5_s100_c20"
+args = ["--method", "ladr-ada", "--seed-terms", "5", "--seeds", "100", "--depth", "20"]
+
+[[run]]
+name = "msladr_t5_s200_c40"
+args = ["--method", "ladr-ada", "--seed-terms", "5", "--seeds", "200", "--depth", "40"]
+
+[[run]]
+name = "msrerank_t5_s100"
+args = ["--method", "rerank", "--seed-terms", "5", "--seeds", "100"]
+
+[[run]]
+name = "randhybrid_s100_ef160"
+args = ["--method", "hybrid", "--seed-mode", "random", "--seeds", "100", "--ef", "160"]
+
+[[run]]
+name = "seismic_np100_qc3_hf1.0"
+seismic = { np = 100, qc = 3, hf = 1.0 }
+
+[[run]]
+name = "seismic_np100_qc6_hf0.9"
+seismic = { np = 100, qc = 6, hf = 0.9 }
+
+[[run]]
+name = "seismic_np100_qc10_hf0.8"
+seismic = { np = 100, qc = 10, hf = 0.8 }
+
+[[run]]
+name = "seismic_np300_qc4_hf0.9"
+seismic = { np = 300, qc = 4, hf = 0.9 }
+
+[[run]]
+name = "seismic_np300_qc6_hf0.8"
+seismic = { np = 300, qc = 6, hf = 0.8 }
+
+[[run]]
+name = "seismic_np300_qc10_hf0.7"
+seismic = { np = 300, qc = 10, hf = 0.7 }
+
+[[run]]
+name = "seismic_np300_qc15_hf0.6"
+seismic = { np = 300, qc = 15, hf = 0.6 }
+
+[[run]]
+name = "seismic_np300_qc20_hf0.5"
+seismic = { np = 300, qc = 20, hf = 0.5 }
+
+[[run]]
+name = "szladr_np100_q3_s10_c10"
+args = ["--method", "ladr-ada", "--depth", "10"]
+seeds = { np = 100, qc = 3, hf = 1.0, s = 10 }
+
+[[run]]
+name = "szladr_np100_q4_s30_c10"
+args = ["--method", "ladr-ada", "--depth", "10"]
+seeds = { np = 100, qc = 4, hf = 1.0, s = 30 }
+
+[[run]]
+name = "szladr_np100_q6_s30_c20"
+args = ["--method", "ladr-ada", "--depth", "20"]
+seeds = { np = 100, qc = 6, hf = 0.9, s = 30 }
+
+[[run]]
+name = "szladr_np300_q6_s30_c20"
+args = ["--method", "ladr-ada", "--depth", "20"]
+seeds = { np = 300, qc = 6, hf = 0.8, s = 30 }
+
+[[run]]
+name = "szladr_np300_q10_s30_c40"
+args = ["--method", "ladr-ada", "--depth", "40"]
+seeds = { np = 300, qc = 10, hf = 0.7, s = 30 }
+
+[[run]]
+name = "szhybrid_np100_q3_s10_ef10"
+args = ["--method", "hybrid", "--ef", "10"]
+seeds = { np = 100, qc = 3, hf = 1.0, s = 10 }
+
+[[run]]
+name = "szhybrid_np100_q6_s30_ef20"
+args = ["--method", "hybrid", "--ef", "20"]
+seeds = { np = 100, qc = 6, hf = 0.9, s = 30 }
+
+[[run]]
+name = "szhybrid_np300_q6_s30_ef20"
+args = ["--method", "hybrid", "--ef", "20"]
+seeds = { np = 300, qc = 6, hf = 0.8, s = 30 }
+
+[[run]]
+name = "szrerank_np100_q6_s30"
+args = ["--method", "rerank"]
+seeds = { np = 100, qc = 6, hf = 0.9, s = 30 }
+
+# --- extra high-recall settings for TREC-COVID (long documents; the shared grid tops out near 93-98%)
+[[run]]
+name = "maxscore_t40"
+args = ["--method", "maxscore", "--query-terms", "40"]
+[[run]]
+name = "hnsw_ef1280"
+args = ["--method", "hnsw", "--ef", "1280"]
+[[run]]
+name = "hnsw_ef2560"
+args = ["--method", "hnsw", "--ef", "2560"]
+[[run]]
+name = "mshybrid_t10_s100_ef40"
+args = ["--method", "hybrid", "--seed-terms", "10", "--seeds", "100", "--ef", "40"]
+[[run]]
+name = "msladr_t10_s100_c40"
+args = ["--method", "ladr-ada", "--seed-terms", "10", "--seeds", "100", "--depth", "40"]
+[[run]]
+name = "msladr_t10_s200_c80"
+args = ["--method", "ladr-ada", "--seed-terms", "10", "--seeds", "200", "--depth", "80"]
+[[run]]
+name = "szladr_np300_q10_s50_c80"
+args = ["--method", "ladr-ada", "--depth", "80"]
+seeds = { np = 300, qc = 10, hf = 0.7, s = 50 }
+[[run]]
+name = "szladr_np300_q15_s50_c40"
+args = ["--method", "ladr-ada", "--depth", "40"]
+seeds = { np = 300, qc = 15, hf = 0.6, s = 50 }
