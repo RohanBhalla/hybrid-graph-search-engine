@@ -380,3 +380,21 @@ Repeat-to-repeat SD mostly < 5% of the mean (larger for HNSW ef=640 and one Seis
 - MRR@10 ≈ 0.675 for everything seeded; plain HNSW lower (0.56–0.65); random seeds = plain HNSW
 - DL19 / DL20: same ordering; Seismic seeds + LADR reaches 0.991 recall in 0.10 / 0.12 ms; nDCG@10 within ±0.005 of exact for all seeded methods
 - **Answers:** RQ1 HNSW beats MaxScore at equal recall (2.5–6×) but loses MRR. RQ2 the hybrid idea works: seeds are what matter; with Seismic seeds a short graph step is the fastest way to ≥98% recall (1.4–1.7× vs Seismic alone). RQ3 list-merge scoring was the main per-step cost (fix: 2.2×); MIPS→L2 fails; hnsw_rs reload bug. RQ4 BEIR next
+
+## ✅ BEIR FiQA (RQ4) — 57,638 docs, 648 queries, 3 interleaved repeats, 2026-12-10
+Exact SPLADE: nDCG@10 0.348, MRR@10 0.419, R@1000 0.840 (published SPLADE++ ≈ 0.34–0.35 → encoding OK).
+Indexes: inverted 21 MB (0.1 s build), HNSW M16 efC100 32 s on 8 threads, Seismic np50 / np150 (15 / 24 s).
+Seismic n_postings scaled from MS MARCO (500 at 1M ≈ top 0.05% per word → ~30 at 57K); np50 tops out at 82% recall, so np150 added.
+Config: `configs/beir_fiqa.toml` (written by `python/make_beir_config.py fiqa 50 150`). Table: `results/final_fiqa.csv`.
+
+**Fastest ms/query per recall@10 target:**
+| Target | MaxScore | HNSW | MaxScore seeds + graph | Seismic | **Seismic seeds + graph** |
+|---|---|---|---|---|---|
+| ≥ 0.90 | 2.33 | 0.48 | 0.51 | 0.180 | **0.151** |
+| ≥ 0.95 | 3.88 | 0.83 | 0.51 | 0.292 | **0.243** |
+| ≥ 0.98 | 3.88 | 2.75 | 0.67 | 0.463 | **0.326** |
+| ≥ 0.99 | 3.88 | — | — (0.989) | — (0.984) | **0.573** (0.998) |
+
+- Same ordering as MS MARCO; Seismic seeds + graph is now fastest at **every** target (FiQA is harder for Seismic's static pruning)
+- Random seeds = plain HNSW again (0.964 vs 0.963 recall at ef160); rerank-only t5 s100 0.874 → graph 0.965 (+0.14 ms)
+- Plain HNSW loses nDCG@10 at the same recall (0.335 at 96% vs exact 0.348, p < 0.001); seeded methods ≈ exact
