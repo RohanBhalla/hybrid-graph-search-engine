@@ -1,0 +1,191 @@
+HOW TO RUN THE CODE
+
+This file walks through running the whole project from the start
+Every command is run from the top folder of the repo
+The lines that are indented are the commands to type, and the other lines explain them in plain words
+
+
+WHAT YOU NEED FIRST
+
+You need Rust and Python 3 installed on your computer
+We ran everything on a 16 GB MacBook, so a laptop is enough
+You also need the course starter files for the MS MARCO subset
+These are the list of passage ids in the 1M subset and the relevance labels for the dev, DL19 and DL20 queries
+Put them in the data/raw folder with these names
+
+    data/raw/subset_ids.tsv
+    data/raw/qrels.dev.tsv
+    data/raw/qrels.dl19.tsv
+    data/raw/qrels.dl20.tsv
+
+
+STEP 1  SET UP
+
+Build the Rust programs and run their tests to make sure everything works
+
+    cargo build --release
+    cargo test --release
+
+Make a Python environment and install the packages the scripts need
+
+    python3 -m venv .venv
+    source .venv/bin/activate
+    pip install -r python/requirements.txt
+
+Keep the environment turned on for every step after this one
+
+
+STEP 2  GET THE MS MARCO DATA
+
+This gets the ready made SPLADE query vectors from the Big ANN 2023 competition
+It downloads them by itself the first time
+
+    python python/prepare_data.py queries
+
+This gets the SPLADE document vectors for our 1M passage subset
+It streams the full 9 GB file from the web and only keeps the passages we need, so it takes a while
+At the end you get a file of about 1 GB in the data folder
+
+    python python/prepare_data.py docs
+
+
+STEP 3  BUILD THE MS MARCO INDEXES
+
+First we work out the exact top 1000 for every query by scoring every document
+This is the true answer that every method gets compared with
+
+    for s in dev dl19 dl20; do
+      ./target/release/exact --docs data/docs_1m.csr --doc-ids data/doc_ids_1m.txt \
+        --queries data/queries_$s.csr --query-ids data/qids_$s.txt --k 1000 --out runs/exact_$s.trec
+    done
+
+Next we build the inverted index, which takes a few seconds
+
+    ./target/release/build_index --docs data/docs_1m.csr --out index/invidx.bin
+
+Then we build the HNSW graph, which uses all the CPU threads and takes a few minutes
+
+    ./target/release/build_hnsw --docs data/docs_1m.csr --dist dot --m 16 --efc 100 \
+      --queries data/queries_dl19.csr,data/queries_dl20.csr,data/queries_dev.csr \
+      --dir index --name hnsw_m16_efc100
+
+Last we build the two Seismic indexes
+Seismic needs the documents in its own format first, so we export them, build both indexes and then delete the export
+
+    python python/seismic_run.py export --set dev
+    python python/seismic_run.py build --set dev --n-postings 500
+    python python/seismic_run.py build --set dev --n-postings 1000
+    rm data/seismic_docs_1m.jsonl
+
+
+STEP 4  RUN THE MS MARCO EXPERIMENTS
+
+This runs every setting in the config 5 times on all three query sets
+It takes a long time, so it is best to leave the laptop alone while it runs so the timings stay fair
+
+    python python/sweep.py configs/final.toml
+
+When it is done, score all the runs and save the table under its own name
+
+    python python/evaluate.py runs/final_*.trec
+    cp results/metrics.csv results/final_msmarco.csv
+
+
+STEP 5  GET THE BEIR DATA
+
+Download the FiQA and TREC COVID collections from the BEIR website and unzip them into data/beir/raw
+
+    mkdir -p data/beir/raw
+    curl -L -o fiqa.zip https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/fiqa.zip
+    curl -L -o trec-covid.zip https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/trec-covid.zip
+    unzip fiqa.zip -d data/beir/raw
+    unzip trec-covid.zip -d data/beir/raw
+    rm fiqa.zip trec-covid.zip
+
+These collections do not come with SPLADE vectors, so we make them ourselves with the same SPLADE model
+You can first check that the encoder matches the Big ANN vectors on a few MS MARCO queries
+This check needs the MS MARCO dev query text from the course files in the pset3 folder next to this repo
+
+    python python/encode.py check
+
+Then encode both collections
+FiQA takes under an hour and TREC COVID takes about two and a half hours on the laptop GPU
+If it stops partway you can run the same command again and it picks up where it left off
+The two memory settings at the start stop the GPU from using too much memory
+
+    PYTORCH_MPS_HIGH_WATERMARK_RATIO=0.6 PYTORCH_MPS_LOW_WATERMARK_RATIO=0.5 python python/encode.py beir --name fiqa
+    PYTORCH_MPS_HIGH_WATERMARK_RATIO=0.6 PYTORCH_MPS_LOW_WATERMARK_RATIO=0.5 python python/encode.py beir --name trec-covid
+
+
+STEP 6  BUILD THE BEIR INDEXES
+
+One script does everything a BEIR collection needs
+It finds the exact answers, prints the exact search quality as a check, builds the inverted index, the HNSW graph and both Seismic indexes,
+and then writes the experiment config
+The two numbers after the name are the small and large Seismic n_postings values
+
+    scripts/beir_prepare.sh fiqa 50 150
+    scripts/beir_prepare.sh trec-covid 100 300
+
+For TREC COVID we also added a few extra high recall settings at the end of its config by hand
+The script writes a new config at the end, which drops those settings
+So after running it for TREC COVID, bring the saved config back with this command
+
+    git checkout configs/beir_trec-covid.toml
+
+
+STEP 7  RUN THE BEIR EXPERIMENTS
+
+These run every setting 3 times and then score and save the results the same way as MS MARCO
+
+    python python/sweep.py configs/beir_fiqa.toml
+    python python/evaluate.py runs/b_*_fiqa.trec
+    cp results/metrics.csv results/final_fiqa.csv
+
+    python python/sweep.py configs/beir_trec-covid.toml
+    python python/evaluate.py runs/b_*_trec-covid.trec
+    cp results/metrics.csv results/final_trec-covid.csv
+
+
+STEP 8  MAKE THE TABLES AND CHARTS
+
+This finds the fastest setting of each method at each recall target for every collection
+
+    python python/summary.py
+
+This checks whether any method's quality is really different from exact search
+
+    python python/significance.py runs/final_*_r1_k10_*.trec runs/b_*_r1_k10_fiqa.trec runs/b_*_r1_k10_trec-covid.trec
+
+This draws the charts used in the report
+
+    python python/report_plots.py
+
+
+WHERE THE RESULTS END UP
+
+The run files and their timing files are in the runs folder
+The score tables are in the results folder, which has final_msmarco, final_fiqa and final_trec covid
+The fastest settings are in results/summary_targets csv and the significance tests are in results/significance csv
+The charts are in results/plots, and the main ones are report_pareto png and report_targets png
+
+
+TRYING ONE METHOD ON ITS OWN
+
+You do not have to run the full experiments to try a method
+This runs the hybrid once on the DL19 queries with MaxScore seeds from the top 3 query words, 10 seeds and a search width of 20
+
+    ./target/release/search --method hybrid --seed-terms 3 --seeds 10 --ef 20 \
+      --index index/invidx.bin --docs data/docs_1m.csr --graph-dir index --graph hnsw_m16_efc100 \
+      --queries data/queries_dl19.csr --query-ids data/qids_dl19.txt --doc-ids data/doc_ids_1m.txt \
+      --k 10 --scorer dense --visited stamp --out runs/try_hybrid_k10_dl19.trec --stats runs/try_hybrid_k10_dl19.stats.jsonl
+
+Then score it
+Scoring always writes over results/metrics csv, which is why we copy that table to its own name after each full run
+
+    python python/evaluate.py runs/try_hybrid_k10_dl19.trec
+
+On our laptop this takes about half a millisecond per query and finds 99% of the exact top 10
+
+The other methods are maxscore, bmw, daat, hnsw, rerank and the two LADR methods called ladr pro and ladr ada
+The comments at the top of rust/cli/src/bin/search rs explain every option

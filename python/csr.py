@@ -1,11 +1,11 @@
-"""Read/write the Big-ANN 2023 sparse format (CSR, little-endian).
-
-Layout: nrow i64, ncol i64, nnz i64, indptr i64[nrow+1], indices i32[nnz], data f32[nnz]
-"""
+# This file reads and writes the sparse vector files from the Big ANN 2023 competition
+# Each file starts with three numbers for the rows, the columns and the count of non zero values
+# After that it stores the row offsets, then the word ids, then the word weights
 import numpy as np
 from scipy.sparse import csr_matrix
 
 
+# Read a sparse vector file into a scipy matrix with one row per document or query
 def read_csr(path: str) -> csr_matrix:
     with open(path, "rb") as f:
         nrow, ncol, nnz = np.fromfile(f, dtype="<i8", count=3)
@@ -15,6 +15,7 @@ def read_csr(path: str) -> csr_matrix:
     return csr_matrix((data, indices, indptr), shape=(nrow, ncol))
 
 
+# Write a scipy matrix back out in the same file layout
 def write_csr(path: str, m: csr_matrix) -> None:
     m = m.tocsr()
     m.sort_indices()
@@ -25,6 +26,6 @@ def write_csr(path: str, m: csr_matrix) -> None:
         m.data.astype("<f4").tofile(f)
 
 
+# Keep only the rows we ask for and keep them in the order we asked
 def subset_rows(m: csr_matrix, rows) -> csr_matrix:
-    """Keep only the given rows, in the given order."""
     return m[np.asarray(rows)]

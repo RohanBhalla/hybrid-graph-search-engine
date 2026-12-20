@@ -1,18 +1,16 @@
-"""Score runs into one table: results/metrics.csv (one row per run).
-
-    python python/evaluate.py                      # every runs/*_k{k}_{set}.trec
-    python python/evaluate.py runs/final_*.trec    # only these
-
-Run files are named <name>_k<k>_<set>.trec with a matching <name>_k<k>_<set>.stats.jsonl.
-Repeated timing runs are named <name>_r<i>_k<k>_<set>; they are grouped under <name>, with the
-latency averaged over repeats (quality is identical across repeats, so it is taken once).
-
-Columns
-- recall10_exact: share of exact SPLADE's top 10 found in the run's top 10 (the "same accuracy" measure, D7)
-- ndcg10 (every set but dev), mrr10 (rel >= 2 on DL, >= 1 on dev and BEIR), recall1000 (only when k >= 1000)
-- ms_mean, ms_p50, ms_p99 (per-query latency, mean over repeats), repeats
-- docs_scored, postings, hops, seed_ms (means from the stats files, when present)
-"""
+# This file scores all the search runs and puts them into one table in results/metrics csv
+# Run it with no arguments to score every run in the runs folder, or pass it the run files you want
+#
+# Each run file has a matching stats file with the time each query took
+# When a setting was run several times for timing, the repeats are grouped under one name
+# The times are averaged over the repeats and the quality is taken once since it never changes
+#
+# The table has these columns
+# recall10_exact is the share of exact SPLADE's top 10 that the run also found in its top 10
+# ndcg10 and mrr10 measure quality against the real relevance labels
+# recall1000 is only filled in when the run returned 1000 results
+# ms_mean, ms_p50 and ms_p99 are the average, middle and slowest query times
+# docs_scored, postings, hops and seed_ms show how much work each query did
 import csv
 import json
 import re
@@ -23,14 +21,16 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from paths import BEIR_SETS, MSMARCO_SETS, files  # noqa: E402
+from paths import BEIR_SETS, MSMARCO_SETS, files
 
 ROOT = Path(__file__).resolve().parent.parent
 RUNS, RESULTS = ROOT / "runs", ROOT / "results"
 SETS = "|".join(re.escape(s) for s in MSMARCO_SETS + BEIR_SETS)
+# This pattern splits a run file name into the setting name, the repeat number, k and the query set
 NAME = re.compile(rf"^(?P<name>.+?)(?:_r(?P<rep>\d+))?_k(?P<k>\d+)_(?P<set>{SETS})$")
 
 
+# Read a run file into a list of ranked doc ids for each query
 def read_run(path, depth: int = 1000) -> dict[str, list[str]]:
     run = defaultdict(list)
     with open(path) as f:
@@ -41,22 +41,26 @@ def read_run(path, depth: int = 1000) -> dict[str, list[str]]:
     return run
 
 
+# Find how much of the exact top k the run also found in its own top k
+# This is averaged over all the queries in the exact run
 def recall_vs_exact(run: dict, exact: dict, k: int = 10) -> float:
-    """Share of exact top-k found in the run's top-k, averaged over the exact run's queries."""
     vals = [len(set(run.get(q, [])[:k]) & set(e[:k])) / k for q, e in exact.items()]
     return float(np.mean(vals))
 
 
+# Work out the average and slowest query times in milliseconds from a stats file
 def latency(stats_path) -> dict:
     us = [json.loads(line)["us"] for line in open(stats_path)]
     return {"mean_ms": np.mean(us) / 1000, "p99_ms": np.percentile(us, 99) / 1000}
 
 
+# Score one run against the relevance labels and against the exact results
 def quality(run_path: Path, qset: str, k: int, exact: dict) -> dict:
     import ir_measures as M
     from ir_measures import RR, R, nDCG
 
     qrels = list(M.read_trec_qrels(str(files(qset)["qrels"])))
+    # TREC DL counts a passage as relevant from label 2 and the other sets from label 1
     rel = 2 if qset in ("dl19", "dl20") else 1
     measures = [RR(rel=rel) @ 10] + ([nDCG @ 10] if qset != "dev" else []) + ([R(rel=rel) @ 1000] if k >= 1000 else [])
     agg = M.calc_aggregate(measures, qrels, list(M.read_trec_run(str(run_path))))
@@ -68,6 +72,7 @@ def quality(run_path: Path, qset: str, k: int, exact: dict) -> dict:
     return out
 
 
+# Read a stats file and give back the query times and the average work done per query
 def stats(stats_path: Path) -> dict:
     rows = [json.loads(line) for line in open(stats_path)]
     us = np.array([r["us"] for r in rows])
@@ -79,18 +84,22 @@ def stats(stats_path: Path) -> dict:
 
 
 def main(paths: list[Path]):
-    groups = defaultdict(list)  # (name, k, set) -> [run paths]
+    # Group the run files so that all repeats of one setting on one query set sit together
+    groups = defaultdict(list)
     for p in paths:
         m = NAME.match(p.name[: -len(".trec")])
         if m and m["name"] != "exact":
             groups[(m["name"], int(m["k"]), m["set"])].append(p)
+    # Load the exact top 10 for every query set we have
     exact = {s: read_run(RUNS / f"exact_{s}.trec", 10) for s in MSMARCO_SETS + BEIR_SETS if (RUNS / f"exact_{s}.trec").exists()}
 
     rows = []
     for (name, k, qset), files in sorted(groups.items()):
         files.sort()
         row = {"name": name, "set": qset, "k": k, "repeats": len(files)}
+        # Quality is the same in every repeat so we only score the first one
         row.update(quality(files[0], qset, k, exact[qset]))
+        # Times change between repeats so we average them over all repeats
         per = [stats(f.with_suffix(".stats.jsonl")) for f in files if f.with_suffix(".stats.jsonl").exists()]
         for col in per[0] if per else []:
             row[col] = float(np.mean([p[col] for p in per]))

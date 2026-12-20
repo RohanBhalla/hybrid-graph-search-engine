@@ -11,4 +11,5 @@ version = "0.1.0"
 opt-level = 3
 lto = "fat"
 codegen-units = 1
-debug = 1   # keep symbols for profiling
+# Keep the debug symbols so we can profile the release build
+debug = 1

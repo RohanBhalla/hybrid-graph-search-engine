@@ -1,15 +1,13 @@
-"""Fastest setting per method group at each recall@10 target, for every collection (RQ4 table).
-
-    python python/summary.py     # results/final_{msmarco,fiqa,trec-covid}.csv -> results/summary_targets.csv
-
-Groups (run name after its prefix):
-  MaxScore                maxscore_*
-  HNSW                    hnsw_*
-  MaxScore seeds + graph  mshybrid_*, msladr_*
-  Seismic                 seismic_*
-  Seismic seeds + graph   szhybrid_*, szladr_*
-Two-step rerank and random seeds are left out (they are controls, never the fastest).
-"""
+# This file finds the fastest setting of each method at each recall target for every collection
+# It makes the RQ4 table and saves it as results/summary_targets csv
+#
+# Each run is put into a method group by the start of its name after the prefix
+# MaxScore runs start with maxscore
+# HNSW runs start with hnsw
+# MaxScore seeds plus a graph start with mshybrid or msladr
+# Seismic runs start with seismic
+# Seismic seeds plus a graph start with szhybrid or szladr
+# The rerank and random seed runs are left out because they are control tests and are never the fastest
 import csv
 from pathlib import Path
 
@@ -23,7 +21,7 @@ GROUPS = [
     ("Seismic", ("seismic_",)),
     ("Seismic seeds + graph", ("szhybrid_", "szladr_")),
 ]
-# collection -> (csv, query set used for the table)
+# Each collection with the results file and the query set we use for its table
 SOURCES = [("MS MARCO 1M (dev)", "final_msmarco.csv", "dev"),
            ("MS MARCO 1M (DL19)", "final_msmarco.csv", "dl19"),
            ("MS MARCO 1M (DL20)", "final_msmarco.csv", "dl20"),
@@ -31,6 +29,7 @@ SOURCES = [("MS MARCO 1M (dev)", "final_msmarco.csv", "dev"),
            ("TREC-COVID", "final_trec-covid.csv", "trec-covid")]
 
 
+# Find which method group a run belongs to and give back its name without the prefix
 def group_of(name: str):
     base = name.split("_", 1)[1] if name.split("_", 1)[0] in ("final", "b") else name
     for g, prefixes in GROUPS:
@@ -39,6 +38,7 @@ def group_of(name: str):
     return None, base
 
 
+# Load the rows of one results file for one query set
 def load(csv_name: str, qset: str):
     path = RESULTS / csv_name
     if not path.exists():
@@ -57,6 +57,7 @@ def main():
         for t in TARGETS:
             cells = []
             for g, _ in GROUPS:
+                # Look at every setting in this group that reached the target and keep the fastest one
                 cand = [(float(r["ms_mean"]), r) for r in rows if group_of(r["name"])[0] == g and float(r["recall10_exact"]) >= t]
                 if cand:
                     ms, r = min(cand, key=lambda x: x[0])

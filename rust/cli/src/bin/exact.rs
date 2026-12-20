@@ -1,6 +1,6 @@
-//! Exact SPLADE top-k by brute force (ground truth).
-//!
-//! exact --docs docs.csr --doc-ids doc_ids.txt --queries q.csr --query-ids qids.txt --k 1000 --out runs/exact.trec
+// This program finds the exact SPLADE top k for every query by scoring every single document
+// It is slow but it gives the true answer that every other method is compared with
+// Give it the documents, their ids, the queries, their ids, k and the run file to write
 
 use hgs_cli::{args, need};
 use hgs_core::{read_ids, write_trec, Csr, DenseQuery, TopK};
@@ -16,9 +16,11 @@ fn main() -> std::io::Result<()> {
     let k: usize = a.get("k").and_then(|s| s.parse().ok()).unwrap_or(1000);
     let mut out = BufWriter::new(File::create(need(&a, "out"))?);
 
+    // Spread each query out into an array so scoring a document is a quick lookup per word
     let mut dq = DenseQuery::new(docs.ncol.max(queries.ncol));
     for qi in 0..queries.nrow() {
         dq.load(queries.row(qi));
+        // Score every document and keep the best k
         let mut top = TopK::new(k);
         for d in 0..docs.nrow() {
             top.push(d as u32, dq.dot(docs.row(d)));

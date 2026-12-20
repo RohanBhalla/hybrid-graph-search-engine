@@ -1,24 +1,28 @@
-//! Graph search over SPLADE vectors with hnsw_rs.
-//!
-//! Graph nodes store only a doc id (`[u32; 1]`); the distance looks the sparse vector up in our own
-//! `Csr`. Why: hnsw_rs reloads every saved vector at one fixed length (the first vector's), which
-//! cuts long sparse vectors and reads past the end of short ones (wrong scores, random SIGBUS).
-//! Fixed-size ids reload exactly, and the graph no longer keeps a second 1 GB copy of the vectors.
-//! The query is passed as the id `QUERY_ID`, with its vector in a thread-local slot.
-//!
-//! Distances:
-//! - `Dot`: `C - q.x`, with `C` above every score (hnsw_rs needs distances >= 0).
-//! - `L2` (MIPS->L2, Bachrach et al. 2014): every doc gets one extra term sqrt(M^2 - |x|^2) so all
-//!   docs have length M; |q - x'|^2 = |q|^2 + M^2 - 2 q.x. Exact, but does NOT work for SPLADE:
-//!   doc lengths vary (median 7.5, max 14.2), so the extra term holds ~72% of a typical doc's
-//!   squared length and doc-doc distances mostly compare lengths, not content. Kept for RQ3.
-//!
-//! Seeded search (the hybrid): `search_from_seeds` skips HNSW's upper layers and starts the layer-0
-//! search from given docs (vendored hnsw_rs, see rust/vendor/hnsw_rs/VENDORED.md).
-//!
-//! LADR-style variant (Kulkarni et al., SIGIR 2023): score the seeds, then their neighbours in a
-//! doc graph. We reuse HNSW's layer-0 neighbour lists as that graph (`Adjacency`); the LADR paper
-//! found approximate (HNSW-built) graphs about on par with exact k-NN graphs.
+// Graph search over the SPLADE vectors using the hnsw_rs library
+//
+// Each graph node only stores a doc id and the distance function looks up the sparse vector in our own matrix
+// We do this because hnsw_rs reloads every saved vector at one fixed length, which is the length of the first vector
+// That cuts off long sparse vectors and reads past the end of short ones, which gave wrong scores and random crashes
+// Doc ids all have the same size so they reload exactly, and the graph no longer keeps a second 1 GB copy of the vectors
+// The query is passed in as the special id QUERY_ID and its vector sits in a slot that belongs to the thread
+//
+// There are two distances
+// Dot uses C minus the dot product, where C is bigger than every score because hnsw_rs needs distances of zero or more
+// L2 follows Bachrach et al from 2014 and turns the dot product search into a distance search
+// It gives every document one extra word so all documents have the same length M
+// The math is exact but it does not work for SPLADE
+// Document lengths vary a lot, from a middle value of 7 and a half up to about 14
+// So the extra word holds about 72% of a typical document's squared length
+// That means distances between documents mostly compare their lengths and not what they are about
+// We kept it for RQ3
+//
+// The seeded search for the hybrid skips the upper layers of HNSW and starts the bottom layer search from the given documents
+// This needed changes to hnsw_rs, which we keep in rust/vendor/hnsw_rs
+//
+// The LADR style search follows Kulkarni et al from SIGIR 2023
+// It scores the seeds and then their neighbours in a document graph
+// We reuse the bottom layer neighbour lists of HNSW as that graph
+// The LADR paper found that graphs built by HNSW work about as well as exact nearest neighbour graphs
 
 use hgs_core::{dot_merge, Csr, Entry, TopK};
 use hnsw_rs::anndists::dist::distances::Distance;
@@ -30,36 +34,40 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
 
+// The HNSW graph type we use everywhere, with doc ids as the stored data
 pub type Graph = Hnsw<'static, u32, SparseDist>;
 
-/// Node id that means "the current query" (see `search`).
+// The node id that means the current query
 pub const QUERY_ID: u32 = u32::MAX;
 
-/// The query being scored on this thread: its terms, squared length, and (for Dense / Compact)
-/// its weights spread into an array with one slot per vocabulary term.
+// The query being scored on this thread
+// It holds the query words, the squared length and for the dense and compact modes
+// the weights spread out into an array with one slot for every word in the vocabulary
 struct Slot {
     q: Vec<Entry>,
     norm: f32,
     dense: Vec<f32>,
 }
 
+// Each thread has its own query slot
 thread_local! {
     static QUERY: RefCell<Slot> = const { RefCell::new(Slot { q: Vec::new(), norm: 0.0, dense: Vec::new() }) };
 }
 
-/// How a query is scored against a doc (RQ3 cost study). Used by every graph-side method
-/// (HNSW distance, hybrid, LADR, rerank), so they always compare like with like.
+// How a query is scored against a document, which we compare in RQ3
+// Every graph method uses the same choice so they are always compared fairly
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ScoreMode {
-    /// merge two term-sorted lists (one comparison + branch per step)
+    // Walk through two lists sorted by word id together, with one comparison and branch per step
     Merge,
-    /// query spread into an array; one lookup per doc term
+    // The query is spread out into an array, so it is one lookup for each document word
     Dense,
-    /// Dense + docs stored as u16 term / u8 weight (3 bytes per term instead of 8)
+    // Like dense but the documents are stored with 16 bit word ids and 8 bit weights, so 3 bytes per word instead of 8
     Compact,
 }
 
 impl ScoreMode {
+    // Read the mode from its name on the command line
     pub fn parse(s: &str) -> anyhow::Result<Self> {
         Ok(match s {
             "merge" => ScoreMode::Merge,
@@ -70,7 +78,7 @@ impl ScoreMode {
     }
 }
 
-/// Docs as u16 term ids + u8 weights (same 8-bit quantization as the inverted index).
+// The documents stored with 16 bit word ids and 8 bit weights, rounded the same way as in the inverted index
 pub struct Compact {
     indptr: Vec<u32>,
     terms: Vec<u16>,
@@ -79,6 +87,7 @@ pub struct Compact {
 }
 
 impl Compact {
+    // Make the compact copy of the documents
     fn new(docs: &Csr) -> Self {
         assert!(docs.ncol <= 1 << 16, "compact docs need term ids < 65536");
         let max = docs.entries.iter().map(|e| e.weight).fold(0.0f32, f32::max);
@@ -90,12 +99,14 @@ impl Compact {
         }
     }
 
+    // How many bytes the compact copy takes
     pub fn size_bytes(&self) -> usize {
         self.indptr.len() * 4 + self.terms.len() * 2 + self.weights.len()
     }
 }
 
-/// Scores the current query (see `prepare`) against docs, in the chosen `ScoreMode`.
+// Scores the current query against documents using the chosen mode
+// The query has to be set up with prepare first
 pub struct Scorer {
     mode: AtomicU8,
     docs: Arc<Csr>,
@@ -103,14 +114,17 @@ pub struct Scorer {
 }
 
 impl Scorer {
+    // Make a scorer that starts in merge mode
     pub fn new(docs: Arc<Csr>) -> Self {
         Scorer { mode: AtomicU8::new(0), docs, compact: OnceLock::new() }
     }
 
+    // The document vectors this scorer uses
     pub fn docs(&self) -> &Csr {
         &self.docs
     }
 
+    // The mode the scorer is in right now
     pub fn mode(&self) -> ScoreMode {
         match self.mode.load(Ordering::Relaxed) {
             0 => ScoreMode::Merge,
@@ -119,14 +133,15 @@ impl Scorer {
         }
     }
 
-    /// Switch mode. Compact builds its copy of the docs the first time (returns its size in bytes).
+    // Switch to another mode
+    // Compact mode builds its copy of the documents the first time and this gives back its size in bytes
     pub fn set_mode(&self, m: ScoreMode) -> usize {
         let size = if m == ScoreMode::Compact { self.compact.get_or_init(|| Compact::new(&self.docs)).size_bytes() } else { 0 };
         self.mode.store(m as u8, Ordering::Relaxed);
         size
     }
 
-    /// Make `q` this thread's current query. Returns its squared length.
+    // Make q the current query on this thread and give back its squared length
     pub fn prepare(&self, q: &[Entry]) -> f32 {
         let dense = self.mode() != ScoreMode::Merge;
         QUERY.with(|slot| {
@@ -135,6 +150,7 @@ impl Scorer {
             if s.dense.len() < self.docs.ncol {
                 s.dense.resize(self.docs.ncol, 0.0);
             }
+            // Clear only the slots the last query used
             for e in &s.q {
                 if let Some(x) = s.dense.get_mut(e.term as usize) {
                     *x = 0.0;
@@ -154,11 +170,12 @@ impl Scorer {
         })
     }
 
+    // The squared length of the current query
     pub fn query_norm(&self) -> f32 {
         QUERY.with(|s| s.borrow().norm)
     }
 
-    /// Current query . doc `d`.
+    // The dot product of the current query and document d
     #[inline]
     pub fn score(&self, d: u32) -> f32 {
         QUERY.with(|slot| {
@@ -180,22 +197,25 @@ impl Scorer {
     }
 }
 
-/// HNSW settings. `m` = neighbours per node on upper layers (layer 0 keeps 2*m).
+// The HNSW settings
+// m is the number of neighbours per node on the upper layers and the bottom layer keeps twice that
 #[derive(Clone, Copy, Debug)]
 pub struct Params {
     pub m: usize,
     pub ef_construction: usize,
 }
 
+// Which distance the graph uses
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
-    /// `C - dot`
+    // C minus the dot product
     Dot { c: f32 },
-    /// squared L2 on augmented vectors; `m2` = M^2 (every augmented doc's squared length)
+    // The squared distance between the vectors with the extra word, where m2 is the squared length every document now has
     L2 { m2: f32 },
 }
 
 impl Kind {
+    // Write the distance as one line so it can be saved next to the graph
     fn to_line(self) -> String {
         match self {
             Kind::Dot { c } => format!("dot {c}"),
@@ -203,6 +223,7 @@ impl Kind {
         }
     }
 
+    // Read the distance back from that line
     fn from_line(s: &str) -> anyhow::Result<Self> {
         let mut it = s.split_whitespace();
         let (kind, v) = (it.next().unwrap_or(""), it.next().unwrap_or(""));
@@ -214,40 +235,46 @@ impl Kind {
     }
 }
 
-/// Sparse distance between doc ids (or the query), counting calls (= score computations).
+// The distance between two doc ids or between the query and a doc id
+// It also counts how many times it is called, which is how many scores were computed
 pub struct SparseDist {
     pub kind: Kind,
     pub calls: AtomicU64,
-    /// Doc vectors (augmented in L2 mode) and the query scorer.
+    // The document vectors, with the extra word in L2 mode, and the query scorer
     pub scorer: Arc<Scorer>,
 }
 
 impl SparseDist {
-    /// Doc-doc dot products are at most max_norm(docs)^2 and query-doc ones at most
-    /// max_norm(q) * max_norm(docs) (Cauchy-Schwarz), so C above both keeps distances >= 0.
+    // Set up the dot distance
+    // A dot product between two documents is at most the largest document length squared
+    // and one between a query and a document is at most the largest query length times the largest document length
+    // So a C bigger than both keeps every distance at zero or more
     pub fn dot(docs: Arc<Csr>, queries: &[&Csr]) -> Self {
         let d = docs.max_norm();
         let q = queries.iter().map(|m| m.max_norm()).fold(0.0, f32::max);
         Self::new(Kind::Dot { c: d * d.max(q) * 1.01 + 1.0 }, docs)
     }
 
-    /// L2 mode: augments the docs (adds the equal-length term).
+    // Set up the L2 distance by adding the extra word that makes every document the same length
     pub fn l2(docs: &Csr) -> Self {
         let (aug, m2) = augment_docs(docs);
         Self::new(Kind::L2 { m2 }, Arc::new(aug))
     }
 
+    // Make the distance with a fresh call counter
     fn new(kind: Kind, docs: Arc<Csr>) -> Self {
         SparseDist { kind, calls: AtomicU64::new(0), scorer: Arc::new(Scorer::new(docs)) }
     }
 
-    /// Return and reset the call counter.
+    // Give back the call count and set it back to zero
     pub fn take_calls(&self) -> u64 {
         self.calls.swap(0, Ordering::Relaxed)
     }
 
+    // The distance between a and b, where either one can be the query
     fn between(&self, a: u32, b: u32) -> f32 {
-        // doc-doc (graph build) always merges full vectors; query-doc goes through the Scorer
+        // Two documents, which only happens while building, always use the merge on full vectors
+        // A query and a document go through the scorer
         let dot = match (a == QUERY_ID, b == QUERY_ID) {
             (false, false) => {
                 let docs = self.scorer.docs();
@@ -270,6 +297,7 @@ impl SparseDist {
     }
 }
 
+// This is how hnsw_rs asks for a distance, and each call is counted
 impl Distance<u32> for SparseDist {
     fn eval(&self, a: &[u32], b: &[u32]) -> f32 {
         self.calls.fetch_add(1, Ordering::Relaxed);
@@ -277,11 +305,13 @@ impl Distance<u32> for SparseDist {
     }
 }
 
+// The squared length of a sparse vector
 fn sq_norm(v: &[Entry]) -> f32 {
     v.iter().map(|e| e.weight * e.weight).sum()
 }
 
-/// L2 mode: add the equal-length term (id = docs.ncol) to every doc. Returns the docs and M^2.
+// For L2 mode add the extra word to every document so they all have the same length
+// The extra word gets the next free word id and this gives back the new documents and the squared length
 pub fn augment_docs(docs: &Csr) -> (Csr, f32) {
     let m2 = (0..docs.nrow()).map(|i| sq_norm(docs.row(i))).fold(0.0f32, f32::max);
     let extra = docs.ncol as u32;
@@ -297,7 +327,8 @@ pub fn augment_docs(docs: &Csr) -> (Csr, f32) {
     (Csr { ncol: docs.ncol + 1, indptr, entries }, m2)
 }
 
-/// Build the graph with all CPU threads (rayon). Node id = row number in the docs.
+// Build the graph using all the CPU threads
+// Each node id is the row number of its document
 pub fn build(p: Params, dist: SparseDist) -> Graph {
     let n = dist.scorer.docs().nrow();
     let ids: Vec<u32> = (0..n as u32).collect();
@@ -307,7 +338,8 @@ pub fn build(p: Params, dist: SparseDist) -> Graph {
     g
 }
 
-/// Save as `<dir>/<name>.hnsw.graph` + `.hnsw.data` (ids only), plus `<name>.c` with the distance.
+// Save the graph as a graph file and a data file that only holds ids
+// We also save a small file with the distance so it can be loaded the same way
 pub fn save(g: &Graph, dir: &Path, name: &str) -> anyhow::Result<()> {
     std::fs::create_dir_all(dir)?;
     for ext in ["hnsw.graph", "hnsw.data"] {
@@ -319,7 +351,8 @@ pub fn save(g: &Graph, dir: &Path, name: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Reload a saved graph. `docs` must be the same plain (un-augmented) doc vectors it was built on.
+// Load a saved graph
+// The documents passed in have to be the same plain vectors it was built on
 pub fn load(dir: &Path, name: &str, docs: Arc<Csr>) -> anyhow::Result<Graph> {
     let kind = Kind::from_line(std::fs::read_to_string(dir.join(format!("{name}.c")))?.trim())?;
     let dist = match kind {
@@ -330,7 +363,7 @@ pub fn load(dir: &Path, name: &str, docs: Arc<Csr>) -> anyhow::Result<Graph> {
             d
         }
     };
-    // hnsw_rs ties the graph's lifetime to its loader; the loader is tiny, so keep it for the run
+    // hnsw_rs ties the graph to its loader, and the loader is tiny, so we just keep it for the whole run
     let io: &'static HnswIo = Box::leak(Box::new(HnswIo::new(dir, name)));
     let mut g: Graph = io.load_hnsw_with_dist(dist)?;
     anyhow::ensure!(g.get_nb_point() == docs.nrow(), "graph has {} nodes, docs have {}", g.get_nb_point(), docs.nrow());
@@ -338,14 +371,15 @@ pub fn load(dir: &Path, name: &str, docs: Arc<Csr>) -> anyhow::Result<Graph> {
     Ok(g)
 }
 
-/// One graph search's output: (row, SPLADE score) best first, score computations, layer-0 hops.
+// What one graph search gives back
+// The hits are rows with their SPLADE scores best first, plus how many scores and bottom layer steps it took
 pub struct GraphHits {
     pub hits: Vec<(u32, f32)>,
     pub calls: u64,
     pub hops: u64,
 }
 
-/// Put the query in this thread's slot, run `f`, turn distances back into SPLADE scores.
+// Put the query in this thread's slot, run the search and turn the distances back into SPLADE scores
 fn run_query(g: &Graph, q: &[Entry], f: impl FnOnce(&Graph) -> (Vec<Neighbour>, usize)) -> GraphHits {
     let d = g.get_distance();
     let qn = d.scorer.prepare(q);
@@ -361,32 +395,36 @@ fn run_query(g: &Graph, q: &[Entry], f: impl FnOnce(&Graph) -> (Vec<Neighbour>, 
     GraphHits { hits, calls, hops: hops as u64 }
 }
 
-/// Plain HNSW search with candidate list size `ef` (upper layers, then layer 0).
+// Plain HNSW search that goes through the upper layers and then the bottom layer with a search width of ef
 pub fn search(g: &Graph, q: &[Entry], k: usize, ef: usize) -> GraphHits {
     run_query(g, q, |g| g.search_counted(&[QUERY_ID], k, ef))
 }
 
-/// Doc row -> graph point, for turning seed doc ids into start points. Build once per graph.
+// A table from document row to graph point that turns seed doc ids into starting points
+// It is built once for each graph
 pub struct SeedTable(Vec<Option<Arc<Point<'static, u32>>>>);
 
 impl SeedTable {
+    // Build the table from the graph
     pub fn new(g: &Graph) -> Self {
         SeedTable(g.points_by_origin())
     }
 }
 
-/// Hybrid step 2: start the layer-0 search from the seed docs instead of HNSW's entry point.
-/// With no seeds this is the plain search.
+// The second step of the hybrid, which starts the bottom layer search from the seed documents
+// instead of from HNSW's usual entry point
+// With no seeds this is the same as the plain search
 pub fn search_from_seeds(g: &Graph, table: &SeedTable, q: &[Entry], seeds: &[u32], k: usize, ef: usize) -> GraphHits {
     let points: Vec<Arc<Point<'static, u32>>> =
         seeds.iter().filter_map(|&s| table.0.get(s as usize).and_then(|p| p.clone())).collect();
     run_query(g, q, |g| g.search_from_points(&[QUERY_ID], &points, k, ef))
 }
 
-/// Layer-0 neighbour lists by doc row (HNSW's diversified neighbours, at most 2m per doc).
+// The bottom layer neighbour list of every document row, with at most twice m neighbours each
 pub struct Adjacency(pub Vec<Vec<u32>>);
 
 impl Adjacency {
+    // Copy the neighbour lists out of the graph
     pub fn new(table: &SeedTable) -> Self {
         Adjacency(
             table.0.iter()
@@ -395,29 +433,34 @@ impl Adjacency {
         )
     }
 
+    // The average number of neighbours per document
     pub fn avg_degree(&self) -> f64 {
         self.0.iter().map(|v| v.len()).sum::<usize>() as f64 / self.0.len().max(1) as f64
     }
 }
 
+// The two ways LADR can expand from the seeds
 #[derive(Clone, Copy, Debug)]
 pub enum LadrMode {
-    /// score seeds + all neighbours of every seed, once
+    // Score the seeds and all the neighbours of every seed, just once
     Proactive,
-    /// repeat: expand the neighbours of the current top `c` until the top `c` is all expanded
+    // Keep expanding the neighbours of the current top c until all of the top c have been expanded
     Adaptive { c: usize },
 }
 
-/// Which docs LADR has scored / expanded. `Hash` = HashMap/HashSet; `Stamp` = reusable arrays
-/// indexed by doc id (same switch as the HNSW visited set).
+// Keeps track of which documents LADR has scored and expanded
+// The hash version uses a hash map and a hash set
+// The stamp version uses arrays indexed by doc id that get reused, which is the same choice as the HNSW visited set
 trait LadrStore {
-    /// Score `d` if not yet scored.
+    // Score d if it has not been scored yet
     fn score(&mut self, d: u32, scorer: &Scorer);
-    /// Mark `d` expanded; false if it already was.
+    // Mark d as expanded and give back false if it already was
     fn expand(&mut self, d: u32) -> bool;
+    // Every document scored so far with its score
     fn scored(&self) -> Vec<(u32, f32)>;
 }
 
+// The hash map and hash set version
 struct HashStore(HashMap<u32, f32>, HashSet<u32>);
 
 impl LadrStore for HashStore {
@@ -432,6 +475,7 @@ impl LadrStore for HashStore {
     }
 }
 
+// The stamp version, where a slot counts as set only if it holds the current stamp
 #[derive(Default)]
 struct StampStore {
     epoch: u32,
@@ -442,6 +486,8 @@ struct StampStore {
 }
 
 impl StampStore {
+    // Start a new query by moving to the next stamp, which clears every slot at once
+    // When the stamp wraps around to zero we clear the arrays for real
     fn reset(&mut self, n: usize) {
         if self.seen.len() < n {
             self.seen.resize(n, 0);
@@ -478,10 +524,12 @@ impl LadrStore for StampStore {
     }
 }
 
+// Each thread keeps its own stamp arrays so they can be reused across queries
 thread_local! {
     static LADR_STAMPS: RefCell<StampStore> = RefCell::new(StampStore::default());
 }
 
+// The LADR search itself, which works with either kind of store
 fn ladr_with(adj: &Adjacency, scorer: &Scorer, seeds: &[u32], k: usize, mode: LadrMode, st: &mut dyn LadrStore) -> (Vec<(u32, f32)>, u64, u64) {
     let top_of = |st: &dyn LadrStore, n: usize| {
         let mut top = TopK::new(n);
@@ -526,9 +574,9 @@ fn ladr_with(adj: &Adjacency, scorer: &Scorer, seeds: &[u32], k: usize, mode: La
     (top_of(st, k), n_scored, expanded)
 }
 
-/// LADR-style search from seed docs, scoring with `scorer` (same scorer as the graph search).
-/// `stamps`: use the reusable stamp arrays instead of HashMap/HashSet.
-/// Returns (top k, docs scored, docs expanded).
+// LADR style search from the seed documents using the same scorer as the graph search
+// When stamps is true it uses the reusable stamp arrays instead of a hash map and hash set
+// It gives back the top k, how many documents were scored and how many were expanded
 pub fn ladr(adj: &Adjacency, scorer: &Scorer, q: &[Entry], seeds: &[u32], k: usize, mode: LadrMode, stamps: bool) -> (Vec<(u32, f32)>, u64, u64) {
     scorer.prepare(q);
     if stamps {
@@ -542,6 +590,7 @@ pub fn ladr(adj: &Adjacency, scorer: &Scorer, q: &[Entry], seeds: &[u32], k: usi
     }
 }
 
+// A copy of the distance shares the same scorer but starts with a fresh call counter
 impl Clone for SparseDist {
     fn clone(&self) -> Self {
         SparseDist { kind: self.kind, calls: AtomicU64::new(0), scorer: self.scorer.clone() }
@@ -552,6 +601,7 @@ impl Clone for SparseDist {
 mod tests {
     use super::*;
 
+    // Make a small matrix from a list of rows
     fn csr(rows: &[&[(u32, f32)]]) -> Csr {
         let mut indptr = vec![0];
         let mut entries = vec![];
@@ -562,7 +612,7 @@ mod tests {
         Csr { ncol: 10, indptr, entries }
     }
 
-    /// Uneven lengths on purpose (5..41 terms), like SPLADE.
+    // A random set of documents with lengths from 5 to 41 words on purpose, which is uneven like SPLADE
     fn random_corpus() -> (Csr, Csr) {
         let mut x = 7u64;
         let mut rnd = move || {
@@ -583,7 +633,7 @@ mod tests {
         (Csr { ncol: 400, ..csr(&refs) }, Csr { ncol: 400, ..csr(&refs[..30]) })
     }
 
-    /// Recall@10 vs brute force; also checks every returned score is the real SPLADE score.
+    // Find recall at 10 against scoring everything, and also check that every score that comes back is the real SPLADE score
     fn recall(g: &Graph, docs: &Csr, qs: &Csr, ef: usize) -> f32 {
         let mut found = 0;
         for qi in 0..qs.nrow() {
@@ -602,6 +652,7 @@ mod tests {
         found as f32 / (10 * qs.nrow()) as f32
     }
 
+    // The dot graph should find most neighbours and give the same results after saving and loading
     #[test]
     fn dot_graph_finds_neighbours_and_reloads_exactly() {
         let (docs, qs) = random_corpus();
@@ -614,6 +665,7 @@ mod tests {
         assert_eq!(recall(&g2, &docs, &qs, 100), r);
     }
 
+    // L2 gives the right scores but builds a worse graph than dot
     #[test]
     fn l2_scores_are_exact_but_graph_is_worse() {
         let (docs, qs) = random_corpus();
@@ -621,13 +673,14 @@ mod tests {
         let gd = build(p, SparseDist::dot(Arc::new(docs.clone()), &[&qs]));
         let gl = build(p, SparseDist::l2(&docs));
         let (rd, rl) = (recall(&gd, &docs, &qs, 100), recall(&gl, &docs, &qs, 100));
-        // see module docs: the equal-length term swamps doc-doc distances
+        // The extra word swamps the distances between documents, as explained at the top of this file
         assert!(rl < rd, "l2 {rl} vs dot {rd}");
         let dir = std::env::temp_dir().join("hgs_hnsw_test");
         save(&gl, &dir, "l2").unwrap();
         assert_eq!(recall(&load(&dir, "l2", Arc::new(docs.clone())).unwrap(), &docs, &qs, 100), rl);
     }
 
+    // The seeded search should really start from the seeds
     #[test]
     fn seeded_search_starts_from_seeds() {
         let (docs, qs) = random_corpus();
@@ -639,19 +692,20 @@ mod tests {
             let mut exact: Vec<(u32, f32)> = (0..docs.nrow()).map(|d| (d as u32, dot_merge(q, docs.row(d)))).collect();
             exact.sort_by(|a, b| b.1.total_cmp(&a.1));
             let top: Vec<u32> = exact[..10].iter().map(|e| e.0).collect();
-            // seeding with the exact answers must return them, even with a tiny ef
+            // Seeding with the exact answers has to give them back, even with a tiny search width
             let r = search_from_seeds(&g, &table, q, &top, 10, 10);
             assert_eq!(r.hits.iter().map(|h| h.0).collect::<Vec<_>>(), top);
-            // good seeds beat the plain search at the same small ef
+            // Good seeds should beat the plain search at the same small search width
             let few: Vec<u32> = top[..3].to_vec();
             seeded += search_from_seeds(&g, &table, q, &few, 10, 10).hits.iter().filter(|h| top.contains(&h.0)).count();
             plain += search(&g, q, 10, 10).hits.iter().filter(|h| top.contains(&h.0)).count();
-            // no seeds = plain search
+            // With no seeds it should be the same as the plain search
             assert_eq!(search_from_seeds(&g, &table, q, &[], 10, 40).hits, search(&g, q, 10, 40).hits);
         }
         assert!(seeded >= plain, "seeded {seeded} vs plain {plain}");
     }
 
+    // LADR should find the top documents starting from decent seeds
     #[test]
     fn ladr_finds_top_docs_from_seeds() {
         let (docs, qs) = random_corpus();
@@ -664,11 +718,12 @@ mod tests {
             let mut exact: Vec<(u32, f32)> = (0..docs.nrow()).map(|d| (d as u32, dot_merge(q, docs.row(d)))).collect();
             exact.sort_by(|a, b| b.1.total_cmp(&a.1));
             let top: Vec<u32> = exact[..10].iter().map(|e| e.0).collect();
-            let seeds: Vec<u32> = exact[5..15].iter().map(|e| e.0).collect(); // decent but not perfect
+            // The seeds are decent but not perfect
+            let seeds: Vec<u32> = exact[5..15].iter().map(|e| e.0).collect();
             let sc = &g.get_distance().scorer;
             let (p, np, _) = ladr(&adj, sc, q, &seeds, 10, LadrMode::Proactive, false);
             let (a, na, ea) = ladr(&adj, sc, q, &seeds, 10, LadrMode::Adaptive { c: 10 }, false);
-            // stamp arrays give the same answer as HashMap/HashSet
+            // The stamp arrays should give the same answer as the hash map and hash set
             assert_eq!(ladr(&adj, sc, q, &seeds, 10, LadrMode::Adaptive { c: 10 }, true).0, a);
             assert_eq!(ladr(&adj, sc, q, &seeds, 10, LadrMode::Proactive, true).0, p);
             assert!(np >= seeds.len() as u64 && na >= np && ea >= 10);
@@ -678,12 +733,13 @@ mod tests {
             pro += p.iter().filter(|h| top.contains(&h.0)).count();
             ada += a.iter().filter(|h| top.contains(&h.0)).count();
         }
-        // adaptive keeps expanding, so it finds at least as much as proactive
+        // The adaptive mode keeps expanding, so it should find at least as much as the proactive mode
         assert!(ada >= pro && pro > 100, "pro {pro} ada {ada}");
     }
 
-    /// Dense must match Merge exactly (same sums, different order => tiny float noise);
-    /// Compact is 8-bit, so close but not identical. Fast visited must not change results.
+    // Dense has to match merge since it adds up the same numbers, only in a different order which gives tiny float noise
+    // Compact uses 8 bit weights so it is close but not the same
+    // The fast visited set must not change the results
     #[test]
     fn score_modes_and_fast_visited_agree() {
         let (docs, qs) = random_corpus();
@@ -721,6 +777,7 @@ mod tests {
         sc.set_mode(ScoreMode::Merge);
     }
 
+    // C has to be bigger than every score so no distance is ever below zero
     #[test]
     fn c_bounds_every_score() {
         let docs = Arc::new(csr(&[&[(1, 3.0), (2, 4.0)], &[(1, 1.0)], &[(2, 2.0), (5, 2.0)]]));

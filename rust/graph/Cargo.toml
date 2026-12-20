@@ -5,6 +5,6 @@ edition.workspace = true
 
 [dependencies]
 hgs-core = { path = "../core" }
-# local copy with seeded search, see rust/vendor/hnsw_rs/VENDORED.md
+# Our own copy of hnsw_rs with the seeded search added, and VENDORED md in that folder explains the changes
 hnsw_rs = { path = "../vendor/hnsw_rs" }
 anyhow = "1"

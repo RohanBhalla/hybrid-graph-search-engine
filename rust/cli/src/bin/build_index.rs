@@ -1,6 +1,5 @@
-//! Build the in-memory inverted index from SPLADE doc vectors and save it.
-//!
-//! build_index --docs data/docs_1m.csr --out index/invidx.bin
+// This program builds the inverted index from the SPLADE document vectors and saves it to disk
+// Give it the document file and the path to write the index to
 
 use hgs_cli::{args, need};
 use hgs_core::Csr;
@@ -9,21 +8,25 @@ use std::time::Instant;
 
 fn main() -> std::io::Result<()> {
     let a = args();
+    // Load the documents and time how long it takes
     let t0 = Instant::now();
     let docs = Csr::load(need(&a, "docs"))?;
     let t_load = t0.elapsed().as_secs_f64();
 
+    // Build the index and free the documents since we do not need them anymore
     let t1 = Instant::now();
     let idx = InvIndex::build(&docs);
     let t_build = t1.elapsed().as_secs_f64();
     drop(docs);
 
+    // Make the folder if it is not there yet and save the index
     let out = need(&a, "out");
     if let Some(dir) = std::path::Path::new(out).parent() {
         std::fs::create_dir_all(dir)?;
     }
     idx.save(out)?;
 
+    // Print some facts about the index like its size and its longest word list
     let live = idx.terms.iter().filter(|t| t.df > 0).count();
     let longest = idx.terms.iter().map(|t| t.df).max().unwrap_or(0);
     println!("docs {}, terms with postings {}, postings {}", idx.n_docs, live, idx.n_postings());

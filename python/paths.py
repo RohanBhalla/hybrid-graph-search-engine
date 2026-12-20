@@ -1,4 +1,6 @@
-"""Where each query set's files live. MS MARCO sets share the 1M subset; each BEIR set is its own collection."""
+# This file says where the files for each query set live
+# The MS MARCO query sets all share the same 1M passage subset
+# Each BEIR query set comes with its own collection
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -7,8 +9,9 @@ MSMARCO_SETS = ("dev", "dl19", "dl20")
 BEIR_SETS = ("trec-covid", "fiqa")
 
 
+# Give back the docs, doc ids, queries, query ids and relevance labels for a query set
+# It also gives a short collection name that we use when naming indexes and runs
 def files(qset: str) -> dict:
-    """docs, doc_ids, queries, qids, qrels and a short collection tag for index/run names."""
     if qset in MSMARCO_SETS:
         return {
             "collection": "msmarco",

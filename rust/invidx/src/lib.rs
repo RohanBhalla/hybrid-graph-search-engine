@@ -1,42 +1,50 @@
-//! In-memory inverted index over SPLADE weights (D11: 8-bit weights, D12: in memory).
-//!
-//! Layout (adapted from the pset2 engine):
-//! - one posting list per term id; term ids index straight into `terms` (no lexicon lookup)
-//! - postings in blocks of 128: doc id gaps as varbyte, weights as raw u8 (1 byte each)
-//! - per block: last doc id, max weight, byte offset -> lets MaxScore / BMW skip work later
-//! - per term: df, max weight
-//!
-//! Doc ids are row numbers in docs_1m.csr (0..n). Scores are sum(query weight * u8 weight) * scale.
+// This is our inverted index over the SPLADE weights and it lives fully in memory
+// It stores each weight in 8 bits to save space
+//
+// The layout is adapted from the pset2 search engine
+// There is one posting list for each word id, and the word id points straight at its list so there is no lexicon lookup
+// Postings are stored in blocks of 128 with the doc id gaps in varbyte and each weight in one byte
+// Each block keeps its last doc id, its largest weight and where it starts, which lets MaxScore and BMW skip work
+// Each word keeps how many documents it is in and its largest weight
+//
+// Doc ids are the row numbers in the document file
+// A score is the sum of the query weight times the stored one byte weight, multiplied by the scale
 
 use hgs_core::{Csr, Entry, QueryStats, TopK};
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::Path;
 
+// How many postings go in each block
 pub const BLOCK: usize = 128;
+// The doc id a cursor shows once its list is used up
 pub const END: u32 = u32::MAX;
+// The first bytes of an index file so we can tell it is ours
 const MAGIC: &[u8; 8] = b"HGSINV01";
 
+// What we keep for each word, which is how many documents it is in, its largest weight and where its list starts
 #[derive(Clone, Copy, Default, Debug)]
 pub struct TermMeta {
     pub df: u32,
     pub max_w: u8,
     pub first_block: u32,
-    /// Index of this term's first posting in `weights`.
+    // Where this word's first posting sits in the weights list
     pub post_off: u32,
 }
 
+// What we keep for each block, which is its last doc id, its largest weight and where it starts
 #[derive(Clone, Copy, Default, Debug)]
 pub struct BlockMeta {
     pub last: u32,
     pub max_w: u8,
-    /// Where this block's varbyte gaps start in `docs`.
+    // Where this block's varbyte gaps start in the docs bytes
     pub doc_off: u32,
 }
 
+// The whole index with the word info, the block info, the compressed doc ids and the weights
 pub struct InvIndex {
     pub n_docs: u32,
-    /// Real weight = u8 weight * scale.
+    // The real weight is the one byte weight multiplied by this scale
     pub scale: f32,
     pub terms: Vec<TermMeta>,
     pub blocks: Vec<BlockMeta>,
@@ -44,12 +52,14 @@ pub struct InvIndex {
     pub weights: Vec<u8>,
 }
 
-/// Map a weight in (0, max] to 1..=255. Never 0, so no posting disappears.
+// Turn a weight into a whole number from 1 up to 255
+// It is never 0, so no posting ever disappears
 pub fn quantize(w: f32, max: f32) -> u8 {
     (w / max * 255.0).round().clamp(1.0, 255.0) as u8
 }
 
-// varbyte coding, same as pset2: 7 bits per byte, top bit = "more bytes follow"
+// Varbyte coding the same way as in pset2
+// Each byte holds 7 bits of the number and the top bit says whether more bytes follow
 pub fn vb_encode(mut n: u32, out: &mut Vec<u8>) {
     while n >= 128 {
         out.push((n & 127) as u8 | 128);
@@ -58,6 +68,7 @@ pub fn vb_encode(mut n: u32, out: &mut Vec<u8>) {
     out.push(n as u8);
 }
 
+// Read one varbyte number and move the position past it
 #[inline]
 pub fn vb_decode(buf: &[u8], pos: &mut usize) -> u32 {
     let (mut n, mut shift) = (0u32, 0);
@@ -73,11 +84,12 @@ pub fn vb_decode(buf: &[u8], pos: &mut usize) -> u32 {
 }
 
 impl InvIndex {
+    // Build the index from the document vectors
     pub fn build(docs: &Csr) -> Self {
         let max = docs.entries.iter().map(|e| e.weight).fold(0.0f32, f32::max);
         let ncol = docs.ncol;
 
-        // 1. count postings per term, then lay lists out term after term
+        // First count the postings for each word and then lay the lists out one word after another
         let mut start = vec![0usize; ncol + 1];
         for e in &docs.entries {
             start[e.term as usize + 1] += 1;
@@ -87,7 +99,8 @@ impl InvIndex {
         }
         let nnz = start[ncol];
 
-        // 2. fill (doc, weight). Rows are visited in order, so every list comes out sorted.
+        // Then fill in each doc id and weight
+        // We go through the rows in order so every list comes out already sorted
         let mut pdoc = vec![0u32; nnz];
         let mut weights = vec![0u8; nnz];
         let mut fill = start.clone();
@@ -100,7 +113,7 @@ impl InvIndex {
             }
         }
 
-        // 3. compress doc ids into blocks of 128 gaps; gaps continue across blocks
+        // Last we compress the doc ids into blocks of 128 gaps, and the gaps carry on from one block to the next
         let mut terms = vec![TermMeta::default(); ncol];
         let mut blocks = Vec::with_capacity(nnz / BLOCK + ncol);
         let mut bytes = Vec::with_capacity(nnz * 3 / 2);
@@ -127,39 +140,44 @@ impl InvIndex {
         InvIndex { n_docs: docs.nrow() as u32, scale: max / 255.0, terms, blocks, docs: bytes, weights }
     }
 
+    // How many postings the index holds in total
     pub fn n_postings(&self) -> usize {
         self.weights.len()
     }
 
-    /// Bytes the index takes in memory (and on disk, give or take the header).
+    // How many bytes the index takes in memory, which is about the same as on disk
     pub fn size_bytes(&self) -> usize {
         self.docs.len() + self.weights.len() + self.blocks.len() * 9 + self.terms.len() * 13
     }
 
+    // Open a cursor at the start of one word's list
     pub fn cursor(&self, term: u32) -> Cursor<'_> {
         Cursor::new(self, term)
     }
 
-    /// Open a cursor for every query term that has postings: (cursor, query weight, upper bound).
-    /// Scores inside the search loops are unscaled (query weight * u8 weight); `finish` scales them.
+    // Open a cursor for every query word that has postings
+    // Each one comes with the query weight and the highest score that word could add
+    // Scores inside the search loops are not scaled yet and finish scales them at the end
     fn open(&self, q: &[Entry]) -> Vec<(Cursor<'_>, f32, f32)> {
         q.iter()
             .filter(|e| (e.term as usize) < self.terms.len() && self.terms[e.term as usize].df > 0)
             .map(|e| {
                 let c = self.cursor(e.term);
-                let ub = e.weight * c.max_w() as f32 * (1.0 + 1e-6); // tiny margin for float rounding
+                // Add a tiny margin so float rounding can never make the bound too low
+                let ub = e.weight * c.max_w() as f32 * (1.0 + 1e-6);
                 (c, e.weight, ub)
             })
             .collect()
     }
 
+    // Add up the postings read, scale the scores and give back the results best first
     fn finish(&self, top: TopK, cs: &[(Cursor, f32, f32)], stats: &mut QueryStats) -> Vec<(u32, f32)> {
         stats.postings_read += cs.iter().map(|c| c.0.postings_read).sum::<u64>();
         top.into_sorted().into_iter().map(|(d, s)| (d, s * self.scale)).collect()
     }
 
-    /// Exhaustive document-at-a-time search: scores every doc that has any query term.
-    /// Correctness baseline for MaxScore / BMW.
+    // Score every document that has any of the query words, one document at a time
+    // This is slow but always right, so we use it to check MaxScore and BMW
     pub fn search_exhaustive(&self, q: &[Entry], k: usize, stats: &mut QueryStats) -> Vec<(u32, f32)> {
         let mut cs = self.open(q);
         let mut top = TopK::new(k);
@@ -181,9 +199,12 @@ impl InvIndex {
         self.finish(top, &cs, stats)
     }
 
-    /// MaxScore (Turtle & Flood). Lists sorted by upper bound; the low-bound prefix whose bounds
-    /// sum to <= threshold is "non-essential": a doc found only there cannot enter the top k,
-    /// so candidates come from the essential lists only. Safe: same top k as exhaustive.
+    // MaxScore from Turtle and Flood
+    // The lists are sorted by the highest score each could add
+    // The lists with the lowest bounds, whose bounds add up to no more than the current threshold, are non essential
+    // A document found only in those lists can never make the top k
+    // So we only pick new documents from the essential lists
+    // It always gives the same top k as scoring everything
     pub fn search_maxscore(&self, q: &[Entry], k: usize, stats: &mut QueryStats) -> Vec<(u32, f32)> {
         let mut cs = self.open(q);
         cs.sort_by(|a, b| a.2.total_cmp(&b.2));
@@ -193,7 +214,8 @@ impl InvIndex {
             prefix[i + 1] = prefix[i] + cs[i].2;
         }
         let mut top = TopK::new(k);
-        let mut pivot = 0; // lists [0, pivot) are non-essential
+        // The lists before the pivot are the non essential ones
+        let mut pivot = 0;
         loop {
             let theta = top.threshold();
             while pivot < n && prefix[pivot + 1] <= theta {
@@ -213,7 +235,7 @@ impl InvIndex {
                     c.next();
                 }
             }
-            // non-essential lists, highest bound first; stop once d cannot make it
+            // Check the non essential lists from the highest bound down and stop once d cannot make it
             for i in (0..pivot).rev() {
                 if s + prefix[i + 1] <= theta {
                     break;
@@ -228,18 +250,21 @@ impl InvIndex {
         self.finish(top, &cs, stats)
     }
 
-    /// Block-Max WAND (Ding & Suel). WAND picks a pivot doc from list-wide bounds, then the
-    /// per-block maxima at that doc either confirm it is worth scoring or let every list jump
-    /// past the current blocks. Safe: same top k as exhaustive.
+    // Block Max WAND from Ding and Suel
+    // WAND picks a pivot document using the bounds of whole lists
+    // Then the bounds of the blocks at that document either show it is worth scoring
+    // or let every list jump past its current block
+    // It always gives the same top k as scoring everything
     pub fn search_bmw(&self, q: &[Entry], k: usize, stats: &mut QueryStats) -> Vec<(u32, f32)> {
         let mut cs = self.open(q);
         let n = cs.len();
         let mut top = TopK::new(k);
         loop {
-            cs.sort_by_key(|c| c.0.doc()); // nearly sorted each round, so this is cheap
+            // The lists are nearly sorted every round so this is cheap
+            cs.sort_by_key(|c| c.0.doc());
             let theta = top.threshold();
 
-            // pivot: first list where the bounds of all lists up to it exceed theta
+            // The pivot is the first list where the bounds of all the lists up to it add up to more than the threshold
             let mut acc = 0.0f32;
             let mut pivot = None;
             for i in 0..n {
@@ -258,7 +283,7 @@ impl InvIndex {
                 p += 1;
             }
 
-            // block-max bound at pd, and the first doc past any of these blocks
+            // Add up the block bounds at the pivot document and find the first document past any of these blocks
             let mut bsum = 0.0f32;
             let mut next_d = if p + 1 < n { cs[p + 1].0.doc() } else { END };
             for c in cs[..=p].iter_mut() {
@@ -277,7 +302,7 @@ impl InvIndex {
                     stats.docs_scored += 1;
                     top.push(pd, s);
                 } else {
-                    // no doc before pd can beat theta: move every list still behind it up to pd
+                    // No document before the pivot can beat the threshold, so move every list that is behind it up to the pivot
                     for c in cs[..p].iter_mut() {
                         if c.0.doc() < pd {
                             c.0.next_geq(pd);
@@ -285,8 +310,8 @@ impl InvIndex {
                     }
                 }
             } else {
-                // nothing in [pd, next_d) can beat theta (and nothing before pd can either):
-                // every list up to the pivot jumps to next_d
+                // Nothing from the pivot up to next_d can beat the threshold and nothing before the pivot can either
+                // So every list up to the pivot jumps ahead to next_d
                 for c in cs[..=p].iter_mut() {
                     if c.0.doc() < next_d {
                         c.0.next_geq(next_d);
@@ -297,8 +322,9 @@ impl InvIndex {
         self.finish(top, &cs, stats)
     }
 
-    // ---------- save / load ----------
+    // Saving and loading
 
+    // Save the index to a file
     pub fn save(&self, path: impl AsRef<Path>) -> io::Result<()> {
         let mut w = BufWriter::new(File::create(path)?);
         w.write_all(MAGIC)?;
@@ -322,6 +348,7 @@ impl InvIndex {
         w.flush()
     }
 
+    // Load an index from a file and check that it is really one of ours
     pub fn load(path: impl AsRef<Path>) -> io::Result<Self> {
         let mut r = BufReader::with_capacity(1 << 20, File::open(path)?);
         let mut magic = [0u8; 8];
@@ -361,19 +388,21 @@ impl InvIndex {
     }
 }
 
+// Read exactly N bytes from the file
 fn take<const N: usize>(r: &mut impl Read) -> io::Result<[u8; N]> {
     let mut b = [0u8; N];
     r.read_exact(&mut b)?;
     Ok(b)
 }
 
-/// A position in one term's posting list. Decodes one block at a time, only when needed.
+// A position in one word's posting list
+// It only decodes a block when it really needs to and only one block at a time
 pub struct Cursor<'a> {
     idx: &'a InvIndex,
     term: TermMeta,
     n_blocks: usize,
     block: usize,
-    /// Block pointer for BMW's block-max checks; moves ahead without decoding.
+    // A second block position that BMW uses to check block bounds, and it moves ahead without decoding
     sblock: usize,
     docids: [u32; BLOCK],
     len: usize,
@@ -384,6 +413,7 @@ pub struct Cursor<'a> {
 }
 
 impl<'a> Cursor<'a> {
+    // Make a cursor and move it to the first posting
     fn new(idx: &'a InvIndex, term: u32) -> Self {
         let t = idx.terms[term as usize];
         let mut c = Cursor {
@@ -403,33 +433,37 @@ impl<'a> Cursor<'a> {
         c
     }
 
-    /// Current doc id, or END when the list is used up.
+    // The current doc id, or END once the list is used up
     #[inline]
     pub fn doc(&self) -> u32 {
         self.cur
     }
 
-    /// Weight of the current posting (u8; multiply by `scale` for the real value).
+    // The one byte weight of the current posting, which needs to be multiplied by the scale to get the real value
     #[inline]
     pub fn weight(&self) -> u8 {
         self.idx.weights[self.term.post_off as usize + self.block * BLOCK + self.pos]
     }
 
+    // The largest weight in this word's list
     pub fn max_w(&self) -> u8 {
         self.term.max_w
     }
 
+    // How many documents this word is in
     pub fn df(&self) -> u32 {
         self.term.df
     }
 
+    // The info for block b of this list
     #[inline]
     fn meta(&self, b: usize) -> &BlockMeta {
         &self.idx.blocks[self.term.first_block as usize + b]
     }
 
-    /// (max weight, last doc id) of the block that holds the first doc >= d, without decoding it.
-    /// (0, END) if the list has no doc >= d.
+    // Give the largest weight and the last doc id of the block that holds the first document at or past d
+    // It does this without decoding the block
+    // If the list has no document at or past d it gives back zero and END
     pub fn shallow(&mut self, d: u32) -> (u8, u32) {
         self.sblock = self.sblock.max(self.block);
         while self.sblock < self.n_blocks && self.meta(self.sblock).last < d {
@@ -443,7 +477,7 @@ impl<'a> Cursor<'a> {
         }
     }
 
-    /// Move to the next posting.
+    // Move to the next posting
     #[inline]
     pub fn next(&mut self) -> u32 {
         if self.cur == END {
@@ -457,9 +491,9 @@ impl<'a> Cursor<'a> {
         self.next_geq(self.cur + 1)
     }
 
-    /// Move to the first posting with doc id >= k (never moves backwards).
+    // Move to the first posting with a doc id of at least k, and never move backwards
     pub fn next_geq(&mut self, k: u32) -> u32 {
-        // skip whole blocks using only their last doc id, no decoding
+        // Skip whole blocks using only their last doc id so we do not have to decode them
         while self.block < self.n_blocks && self.meta(self.block).last < k {
             self.block += 1;
             self.decoded = false;
@@ -478,6 +512,7 @@ impl<'a> Cursor<'a> {
         self.cur
     }
 
+    // Decode the doc ids of the current block from the varbyte gaps
     fn decode(&mut self) {
         let b = self.block;
         let mut d = if b == 0 { 0 } else { self.meta(b - 1).last };
@@ -497,7 +532,7 @@ impl<'a> Cursor<'a> {
 mod tests {
     use super::*;
 
-    /// 600 docs, 5 terms, so some lists span several blocks.
+    // A small made up index with 600 documents and 5 words, so some lists cover several blocks
     fn toy() -> Csr {
         let mut indptr = vec![0];
         let mut entries = vec![];
@@ -512,6 +547,7 @@ mod tests {
         Csr { ncol: 5, indptr, entries }
     }
 
+    // Score every document the slow way to get the right answer for the tests
     fn brute(docs: &Csr, q: &[Entry], scale_to_u8: f32) -> Vec<(u32, f32)> {
         let mut s: Vec<(u32, f32)> = (0..docs.nrow())
             .map(|d| {
@@ -526,6 +562,7 @@ mod tests {
         s
     }
 
+    // Numbers should come back the same after varbyte coding and decoding
     #[test]
     fn varbyte_round_trip() {
         let mut buf = vec![];
@@ -538,6 +575,7 @@ mod tests {
         }
     }
 
+    // A cursor should visit every posting of its word in order
     #[test]
     fn cursors_walk_every_posting() {
         let docs = toy();
@@ -551,7 +589,7 @@ mod tests {
                 c.next();
             }
             assert_eq!(got, want, "term {t}");
-            // next_geq lands on the first doc >= k
+            // next_geq should land on the first document at or past k
             let mut c = idx.cursor(t);
             for k in [0, 5, 130, 131, 300, 599] {
                 let exp = want.iter().copied().find(|&d| d >= k).unwrap_or(END);
@@ -560,6 +598,7 @@ mod tests {
         }
     }
 
+    // Scoring every document through the index should match the slow way
     #[test]
     fn exhaustive_matches_brute_force() {
         let docs = toy();
@@ -574,7 +613,7 @@ mod tests {
         assert_eq!(got.len(), 20);
     }
 
-    /// Bigger random index (many blocks per list, uneven block maxima) for the safe-method checks.
+    // A bigger random index with many blocks per list and uneven block bounds to test MaxScore and BMW
     fn random_docs(n: u32, terms: u32, seed: u64) -> Csr {
         let mut x = seed;
         let mut rnd = move || {
@@ -596,6 +635,7 @@ mod tests {
         Csr { ncol: terms as usize, indptr, entries }
     }
 
+    // MaxScore and BMW should give the same top k as scoring everything
     #[test]
     fn maxscore_and_bmw_match_exhaustive() {
         let docs = random_docs(20_000, 12, 42);
@@ -622,6 +662,7 @@ mod tests {
         }
     }
 
+    // Saving an index and loading it back should give the same index
     #[test]
     fn save_load_round_trip() {
         let idx = InvIndex::build(&toy());

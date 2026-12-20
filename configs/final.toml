@@ -1,5 +1,6 @@
-# Final timing runs: every setting 5x on dev, DL19, DL20 (interleaved). See python/sweep.py.
-#   python python/sweep.py configs/final.toml && python python/evaluate.py runs/final_*.trec
+# These are the final MS MARCO timing runs
+# Every setting runs 5 times on the dev, DL19 and DL20 query sets with the repeats interleaved
+# Run it with sweep py and then score the runs with evaluate py
 [common]
 prefix = "final_"
 k = 10
@@ -9,7 +10,7 @@ args = ["--docs", "data/docs_1m.csr", "--graph-dir", "index", "--graph", "hnsw_m
         "--index", "index/invidx.bin", "--doc-ids", "data/doc_ids_1m.txt",
         "--scorer", "dense", "--visited", "stamp"]
 
-# --- inverted index (MaxScore; scorer/visited flags do not affect it)
+# The inverted index with MaxScore, which the scorer and visited flags do not change
 [[run]]
 name = "maxscore_full"
 args = ["--method", "maxscore"]
@@ -20,7 +21,7 @@ args = ["--method", "maxscore", "--query-terms", "30"]
 name = "maxscore_t20"
 args = ["--method", "maxscore", "--query-terms", "20"]
 
-# --- plain HNSW
+# Plain HNSW
 [[run]]
 name = "hnsw_ef40"
 args = ["--method", "hnsw", "--ef", "40"]
@@ -31,7 +32,7 @@ args = ["--method", "hnsw", "--ef", "160"]
 name = "hnsw_ef640"
 args = ["--method", "hnsw", "--ef", "640"]
 
-# --- MaxScore seeds
+# MaxScore seeds
 [[run]]
 name = "mshybrid_t3_s10_ef20"
 args = ["--method", "hybrid", "--seed-terms", "3", "--seeds", "10", "--ef", "20"]
@@ -54,7 +55,7 @@ args = ["--method", "rerank", "--seed-terms", "5", "--seeds", "100"]
 name = "randhybrid_s100_ef160"
 args = ["--method", "hybrid", "--seed-mode", "random", "--seeds", "100", "--ef", "160"]
 
-# --- Seismic alone
+# Seismic on its own
 [[run]]
 name = "seismic_np500_qc3_hf1.0"
 seismic = { np = 500, qc = 3, hf = 1.0 }
@@ -71,7 +72,7 @@ seismic = { np = 1000, qc = 6, hf = 0.8 }
 name = "seismic_np1000_qc10_hf0.7"
 seismic = { np = 1000, qc = 10, hf = 0.7 }
 
-# --- Seismic seeds + graph
+# Seismic seeds plus a graph walk
 [[run]]
 name = "szladr_q3_s10_c10"
 args = ["--method", "ladr-ada", "--depth", "10"]

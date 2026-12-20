@@ -1,5 +1,5 @@
-# BEIR trec-covid (RQ4), written by python/make_beir_config.py. See python/sweep.py.
-#   python python/sweep.py configs/beir_trec-covid.toml && python python/evaluate.py runs/b_*_trec-covid.trec
+# The BEIR trec covid experiments for RQ4, written by make_beir_config py
+# Run it with sweep py and then score the runs with evaluate py
 [common]
 prefix = "b_"
 k = 10
@@ -166,7 +166,8 @@ name = "szrerank_np100_q6_s30"
 args = ["--method", "rerank"]
 seeds = { np = 100, qc = 6, hf = 0.9, s = 30 }
 
-# --- extra high-recall settings for TREC-COVID (long documents; the shared grid tops out near 93-98%)
+# Extra high recall settings for TREC COVID
+# Its documents are long and the shared settings top out at about 93 to 98% recall
 [[run]]
 name = "maxscore_t40"
 args = ["--method", "maxscore", "--query-terms", "40"]

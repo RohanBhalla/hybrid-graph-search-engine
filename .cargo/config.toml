@@ -1,3 +1,3 @@
-# Same compiler advantages as Seismic (its authors build with target-cpu=native). Decision D14.
+# Build for this exact CPU so we get the same compiler advantage that the Seismic authors use
 [build]
 rustflags = ["-C", "target-cpu=native"]

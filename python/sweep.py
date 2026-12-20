@@ -1,21 +1,17 @@
-"""Run a list of named settings N times on each query set, for the final timing tables.
-
-    python python/sweep.py configs/final.toml            # then: python python/evaluate.py runs/final_*.trec
-    python python/sweep.py configs/final.toml --only hybrid --sets dev --repeats 1
-
-Python only starts the programs; all timing happens inside them (Rust `search`, or seismic_run.py
-on one thread). Output per repeat i: runs/<prefix><name>_r<i>_k<k>_<set>.trec + .stats.jsonl.
-Repeats are interleaved (all runs once, then all again, ...) so slow drift in machine speed
-spreads over every method instead of hitting one.
-
-Config (see configs/final.toml):
-  [common]  prefix, k, repeats, sets, args (passed to every Rust run)
-  [[run]]   name, and either
-              args = [...]                       a Rust `search` run, or
-              seismic = {np, qc, hf}             Seismic alone (seismic_run.py search)
-            optionally seeds = {np, qc, hf, s}   Seismic seeds, regenerated every repeat,
-                                                 passed to the Rust run as --seed-file
-"""
+# This file runs a list of named settings several times on each query set to make the final timing tables
+# Give it a config file such as configs/final toml and then score the runs with evaluate py
+# You can also limit it to some settings, some query sets or fewer repeats
+#
+# Python only starts the programs and all the timing happens inside them
+# That means either the Rust search program or seismic_run py, both on one thread
+# Each repeat writes a run file and a stats file into the runs folder
+# The repeats are interleaved, so every setting runs once and then they all run again
+# This way any slow change in the laptop's speed is spread over every method instead of hitting only one
+#
+# The config has a common part and a list of runs
+# The common part has the name prefix, k, the number of repeats, the query sets and the arguments for every Rust run
+# Each run has a name and then either Rust search arguments or a seismic part for Seismic on its own
+# A run can also have a seeds part, which makes fresh Seismic seeds every repeat and passes them to the Rust run
 import argparse
 import shutil
 import subprocess
@@ -24,7 +20,7 @@ import tomllib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from paths import files  # noqa: E402
+from paths import files
 
 ROOT = Path(__file__).resolve().parent.parent
 BIN = ROOT / "target" / "release" / "search"
@@ -32,6 +28,7 @@ PY = sys.executable
 SEISMIC = [PY, str(ROOT / "python" / "seismic_run.py")]
 
 
+# Run a command, save its output to a log file and stop everything if it fails
 def run(cmd: list[str], log: Path):
     with open(log, "w") as f:
         r = subprocess.run(cmd, cwd=ROOT, stdout=f, stderr=subprocess.STDOUT)
@@ -39,17 +36,20 @@ def run(cmd: list[str], log: Path):
         raise SystemExit(f"FAILED ({r.returncode}): {' '.join(cmd)}\n  see {log}")
 
 
+# The arguments that point the search program at a query set
 def set_args(qset: str) -> list[str]:
     f = files(qset)
     return ["--queries", str(f["queries"]), "--query-ids", str(f["qids"])]
 
 
+# Run one setting once on one query set
 def one(cfg: dict, common: dict, qset: str, rep: int):
     k = common.get("k", 10)
     out = f"runs/{common['prefix']}{cfg['name']}_r{rep}_k{k}_{qset}"
     log = ROOT / "runs" / "logs" / f"{common['prefix']}{cfg['name']}_r{rep}_{qset}.log"
     log.parent.mkdir(parents=True, exist_ok=True)
 
+    # Seismic on its own runs through the Python script and then we rename its files
     if "seismic" in cfg:
         s = cfg["seismic"]
         run(SEISMIC + ["search", "--n-postings", str(s["np"]), "--set", qset, "--query-cut", str(s["qc"]),
@@ -59,6 +59,7 @@ def one(cfg: dict, common: dict, qset: str, rep: int):
             shutil.move(ROOT / (src + ext), ROOT / (out + ext))
         return
 
+    # When the setting uses Seismic seeds we make them first and pass the file to the Rust run
     extra = []
     if "seeds" in cfg:
         s = cfg["seeds"]
@@ -83,6 +84,7 @@ def main():
     runs = [r for r in conf["run"] if a.only in r["name"]]
     if not BIN.exists():
         raise SystemExit("build first: cargo build --release")
+    # Run every setting once per repeat so the repeats are interleaved
     for rep in range(1, repeats + 1):
         for qset in sets:
             for cfg in runs:

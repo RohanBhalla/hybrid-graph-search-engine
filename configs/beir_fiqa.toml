@@ -1,5 +1,5 @@
-# BEIR fiqa (RQ4), written by python/make_beir_config.py. See python/sweep.py.
-#   python python/sweep.py configs/beir_fiqa.toml && python python/evaluate.py runs/b_*_fiqa.trec
+# The BEIR fiqa experiments for RQ4, written by make_beir_config py
+# Run it with sweep py and then score the runs with evaluate py
 [common]
 prefix = "b_"
 k = 10

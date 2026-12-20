@@ -1,11 +1,11 @@
-//! Build an HNSW graph over SPLADE doc vectors (hnsw_rs, all CPU threads) and save it.
-//!
-//! build_hnsw --docs data/docs_1m.csr --dist dot --m 16 --efc 100 \
-//!            --queries data/queries_dl19.csr,data/queries_dl20.csr,data/queries_dev.csr \
-//!            --dir index --name hnsw_m16_efc100
-//!
-//! --dist dot|l2 (default dot; l2 = MIPS->L2 transform, does not work for SPLADE, see rust/graph).
-//! --queries is only used in dot mode, to set C above every query score.
+// This program builds an HNSW graph over the SPLADE document vectors and saves it to disk
+// It uses the hnsw_rs library and all the CPU threads
+// Give it the documents, the distance type, m, the build width, the query files, a folder and a name
+//
+// The distance is dot by default
+// The other choice is l2, which turns the dot product search into a distance search
+// That trick does not work well for SPLADE and rust/graph explains why
+// The queries are only used in dot mode to pick a constant that is bigger than every query score
 
 use hgs_cli::{args, need};
 use hgs_core::Csr;
@@ -22,9 +22,11 @@ fn main() -> anyhow::Result<()> {
         m: need(&a, "m").parse()?,
         ef_construction: need(&a, "efc").parse()?,
     };
+    // Count the CPU threads so we can report how many the build used
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
     let mode = a.get("dist").map(|s| s.as_str()).unwrap_or("dot");
     let n = docs.nrow();
+    // Set up the distance function the graph uses
     let dist = match mode {
         "dot" => SparseDist::dot(Arc::new(docs), &queries.iter().collect::<Vec<_>>()),
         "l2" => SparseDist::l2(&docs),
@@ -32,11 +34,13 @@ fn main() -> anyhow::Result<()> {
     };
     eprintln!("building {p:?} on {n} docs, distance {:?}, {threads} threads", dist.kind);
 
+    // Build the graph and count how many scores it had to compute
     let t = Instant::now();
     let g = build(p, dist);
     let secs = t.elapsed().as_secs_f64();
     let calls = g.get_distance().take_calls();
 
+    // Save the graph and print how long it took and how big the files are
     let dir = Path::new(need(&a, "dir"));
     let name = need(&a, "name");
     save(&g, dir, name)?;
